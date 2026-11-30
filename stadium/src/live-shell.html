@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Heaveball Live · Stadium Cameras</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=Barlow:wght@500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a live regional sports feed — the match is on, the director is cutting cameras.
+   IDEA: a TV broadcast of Mike's simulated match, inside a generated stadium, with the camera set exposed as a switcher.
+   PICTURE: the live 3D feed itself, full bleed, with a scorebug, camera tag and play-by-play line.
+   COLOUR and TYPE: broadcast-dark overlays with club colours on the scorebug; Barlow Condensed for graphics.
+   LAYOUT: feed fills the window; a camera switcher and match controls sit in a bar under it. */
+:root{color-scheme:light dark;--bar:#0e1512;--ink:#eef2ee;--muted:#9fb0a5;--line:rgba(238,242,238,.14);--acc:#e3c27a;--live:#e0453a}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0;background:#0b0f0d;color:var(--ink);font:15px/1.4 Barlow,system-ui,sans-serif}
+body{display:grid;grid-template-rows:1fr auto;height:100vh;overflow:hidden}
+#feed{position:relative;overflow:hidden;background:#000}
+#feed canvas{display:block;width:100%;height:100%}
+.ov{position:absolute;pointer-events:none;font-family:"Barlow Condensed",sans-serif}
+#bug{top:14px;left:14px;display:flex;align-items:stretch;background:rgba(10,14,12,.86);border-radius:6px;overflow:hidden;box-shadow:0 4px 18px rgba(0,0,0,.35);font-weight:700;font-size:22px;letter-spacing:.02em;font-variant-numeric:tabular-nums}
+#bug .tm{display:flex;align-items:center;gap:8px;padding:5px 12px}
+#bug .sw{width:6px;align-self:stretch}
+#bug .sc{min-width:30px;text-align:center;padding:5px 10px;background:rgba(255,255,255,.08)}
+#bug .clk{padding:5px 12px;color:var(--acc);display:flex;align-items:center;font-size:19px}
+#tag{left:14px;bottom:14px;display:flex;gap:8px;align-items:center;font-weight:700;font-size:18px;letter-spacing:.06em;text-transform:uppercase}
+#tag .live{background:var(--live);color:#fff;padding:3px 8px;border-radius:4px;font-size:14px}
+#tag .cam{background:rgba(10,14,12,.82);padding:3px 10px;border-radius:4px}
+#pbp{left:50%;bottom:14px;transform:translateX(-50%);max-width:min(620px,60%);background:rgba(10,14,12,.82);padding:5px 14px;border-radius:4px;font:600 16px/1.3 Barlow,sans-serif;text-align:center;transition:opacity .3s}
+#venueTag{top:14px;right:14px;background:rgba(10,14,12,.82);padding:5px 12px;border-radius:4px;text-align:right;font-weight:700;font-size:18px;letter-spacing:.04em;text-transform:uppercase;line-height:1.15}
+#venueTag small{display:block;font:600 13px/1.3 Barlow,sans-serif;letter-spacing:0;text-transform:none;color:var(--muted)}
+#flash{top:50%;left:50%;transform:translate(-50%,-50%);font-weight:800;font-size:min(14vw,140px);letter-spacing:.04em;color:#fff;text-shadow:0 6px 30px rgba(0,0,0,.6);opacity:0;transition:opacity .25s}
+#loading{inset:0;display:grid;place-items:center;font-size:22px;letter-spacing:.08em;text-transform:uppercase;background:#0b0f0d;transition:opacity .4s}
+#controls{background:var(--bar);border-top:1px solid var(--line);padding:8px 12px;display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center}
+.grp{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.grp>span{font:700 12px "Barlow Condensed",sans-serif;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);margin-right:3px}
+button{font:600 13px/1 Barlow,sans-serif;color:var(--ink);background:#18221d;border:1px solid var(--line);border-radius:6px;padding:7px 10px;cursor:pointer}
+button:hover{border-color:var(--acc)}
+button[aria-pressed=true]{background:var(--acc);color:#14301f;border-color:var(--acc)}
+button.key{border-color:#2d6b48;background:#1f5c3a}
+#att{width:120px;accent-color:var(--acc)}
+#attLbl{font:600 13px Barlow,sans-serif;min-width:9.5em;color:var(--ink)}
+@media (max-width:760px){#pbp{display:none}#bug{font-size:17px}#venueTag{top:auto;bottom:52px;font-size:15px}}
+</style>
+</head>
+<body>
+<div id="feed">
+  <div class="ov" id="bug"></div>
+  <div class="ov" id="tag"><span class="live">Live</span><span class="cam" id="camName">Director</span></div>
+  <div class="ov" id="pbp"></div>
+  <div class="ov" id="venueTag"></div>
+  <div class="ov" id="flash"></div>
+  <div class="ov" id="loading">Warming up…</div>
+</div>
+<div id="controls">
+  <div class="grp" id="cams"><span>Camera</span></div>
+  <div class="grp" id="speeds"><span>Speed</span></div>
+  <div class="grp"><span>Match</span><button id="pause">Pause</button><button id="newMatch">New match</button></div>
+  <div class="grp"><span>Stadium</span><button id="newStadium" class="key">Random stadium</button><button id="tod">Day</button><button id="wx">Clear</button></div>
+  <div class="grp"><span>Attendance</span><input id="att" type="range" min="0" max="4" step="1" value="3" aria-label="Attendance"><output id="attLbl">High</output></div>
+</div>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
+<!--BUILD: scripts are inserted here by stadium/build.py-->
+</body>
+</html>

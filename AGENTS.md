@@ -6,3 +6,4 @@ Read [`matchroom/README.md`](matchroom/README.md) for the shared rules between C
 - Run `python3 matchroom/tools/build.py` and commit the regenerated `dist/` with your change. CI fails the deploy if `dist/` does not match a fresh build.
 - Update `matchroom/summary.md` with what changed.
 - Sport documents and reference images live in `docs/`.
+- The live 3D demo and stadium generator live in `stadium/`. Edit `stadium/src/`, `stadium/assets/` and `stadium/vendor/`, run `python3 stadium/build.py` and commit the regenerated `stadium/dist/`. Rebuild it after engine changes too. See [`stadium/README.md`](stadium/README.md).
