@@ -26,12 +26,11 @@ Use integer ratings from **20 to 100**, with **60** typical on the league-wide s
 | Speed | Sets top running speed. It affects separation, pursuit, and contact through the speed the player actually reaches. |
 | Agility | Governs acceleration, braking, and how much speed a player can carry through a cut. |
 | Tackling | Helps defenders wrap up and finish a tackle. Size, approach angle, momentum and support also affect the result. |
-| Jump | Adds vertical reach for contested catches and deflections. |
-| Hands | Governs catching, securing handoffs, retaining possession through a tackle or pile, protecting against a strip, executing a strip, and controlling a deflection when the player reaches the ball. |
+| Jump | Adds vertical reach for contested catches, deflections and airborne saves. |
+| Hands | Governs catching, securing handoffs, retaining possession through a tackle or pile, protecting against a strip, executing a strip, controlling a deflection when the player reaches the ball, and directing an airborne save back into play. |
 | Reaction | Sets the delay between a cue and a player's response to a pass, cut, change of direction, or loose ball. Higher ratings mean shorter delays. |
 | Discipline | Reduces the chance of a violation when a player is in a situation where one can occur. Keep penalties rare across the scale. |
 | IQ | Governs the quality of AI decisions, including outlet selection, coverage, and adapting to what the opponent shows. |
-| Kicking | Improves contact and directional control on a legal airborne save. AI considers its own kicking ability when deciding whether a reachable save is worth attempting. |
 
 | Role | Ratings biased upward |
 | --- | --- |
@@ -51,14 +50,14 @@ Add **Stamina** when fatigue and recovery start to affect lineup or substitution
 - **Turf ball response.** Model the ball as a softball-sized rubber ball on turf: it can skip and bounce visibly, but low restitution and surface grip drain vertical energy quickly. Deflections and fumbles may redirect it without producing bouncy-ball height.
 - **Pass trajectories.** The lob is the standard pass. Line drives trade catchability and a flatter deflection path for speed. Bounce passes are slower and easier to handle but stay on one half because a ground contact in the dirt is out of bounds. When teammates are within four yards and neither faces an immediate defender, a low underhand lob receives a large catch-security bonus; at direct-exchange distance they can use a very safe handoff. Short-hops and overthrows are errant outcomes rather than designed calls.
 - **Contested balls.** Use actual ball trajectory and player positions, with height setting standing reach and Jump adding vertical reach. Reaction determines how soon a player responds, and Speed helps close the path to the ball. Hands resolves control once a player can reach the ball. A high overthrow can sail above a receiver who lacks the reach to rescue it.
-- **Penalties and saves.** Evaluate Discipline only where the rules allow a violation, such as a player nearing a restricted boundary or an offensive blocker approaching from behind. A kick save requires an eligible out-of-bounds player who can reach an airborne ball headed out. Resolve any resulting catch or recovery under the save rules.
+- **Penalties and saves.** Evaluate Discipline only where the rules allow a violation, such as a player nearing a restricted boundary or an offensive blocker approaching from behind. An airborne save is a hand save: a one-handed reach at the sideline, or a dive over the line when the saver is stretched or moving fast. It requires an eligible player who can reach an airborne ball headed out. Resolve any resulting catch or recovery under the save rules.
 
 ## Playtest checks
 
 - Generate a large roster and check bounds, central clustering, height–weight correlation, and overlap between roles. Verify that 60 is typical and 90-plus ratings are uncommon.
 - Compare the same Runner and Anchor from a standstill, at speed, and at different contact angles. Check that momentum changes the result and that Strength matters in sustained contact.
 - Compare two players with the same Speed and different Agility in a short runway burst and a late cut toward the center. Compare players with the same Agility and different Reaction on the same read.
-- Confirm that tackles and fumbles follow the revised rulings, violations stay rare, and the chance to execute a kick save depends on its legal and physical opportunity.
+- Confirm that tackles and fumbles follow the revised rulings, violations stay rare, and the chance to make an airborne save depends on its legal and physical opportunity.
 - Compare all-99-Strength and all-50-Strength pile groups at equal size, then reverse them. Confirm the stronger group drives steadily, the weaker group does not, every pile stays within two to 25 seconds, and the pile-start rate itself is unchanged.
 
 [Revised rulebook](Heaveball%20Rulebook%20%E2%80%94%20Revised%20Draft.pdf) · [Coaching playbook](Heaveball_Coaching_Playbook.md)

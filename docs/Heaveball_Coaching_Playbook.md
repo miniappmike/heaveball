@@ -11,7 +11,7 @@ Heaveball rewards teams that can hold possession long enough to make a defender 
 | Teammate's pass caught in the blue | A controlled ball breaking the ring line earns 3, either on the catch or on the carry that follows. A tackle short of the ring keeps possession and resets at the center of the nearest quadrant. |
 | Carrier enters the blue from outside | A controlled ball breaking the ring line earns 2. A completed tackle short of the ring on the dive gives the ball away. |
 | Interception or opponent fumble recovery in the blue | The team securing the ball earns 1 and keeps possession. A loose ball in the yellow is still live, and an incomplete pass can be recovered in bounds. |
-| Airborne save | A player out of bounds can kick an airborne ball back into play. Either team can catch the saved kick in the blue for 5. If it lands in bounds, contest the recovery and restart from the center of the nearest quadrant. |
+| Airborne save | A player can reach or dive over the sideline and hand an airborne ball back into play. Either team can catch the save in the blue for 5. If it lands in bounds, contest the recovery and restart from the center of the nearest quadrant. |
 | Ball above the dirt strip | A legal airborne pass may cross the no-possession zone. The strip is out of bounds only when a carried ball, intentional bounce, deflection, or loose ball touches or rolls onto it. The opponent then receives a quadrant reset. |
 | After scoring 2, 3, or 5 | The opposing team gets possession. The scoring team chooses the restart quadrant. |
 
@@ -125,7 +125,7 @@ Each club draws a scheme for the exhibition. You can change either club's scheme
 | **Show and Stay** | The same-side quadrant defender shades toward the runway while staying close enough to contest the outlet. Help once the actual ball carrier commits to the runway. | Against Runner Iso, a separate Heaver may still have the ball in a quadrant. Helping on the fake can open the outlet or a blue cut. |
 | **Blue Trap** | Show a tempting lane into the blue and have a second defender ready to step in. Keep someone protecting the ring. | A mistimed jump can give up a 3-point finish. A tackle short after a clean catch still lets the offense keep the ball. |
 | **Ring Guard** | Stay between the threat and the ring. If necessary, allow an outer-edge catch in the blue and contest the finish. | The offense may take the short tackle and keep testing the defense from the next restart. |
-| **Save Guard** | When the ball heads out, one player reads the potential kick while another covers a catcher in the blue. | Watching the boundary leaves the blue open. If the save lands in bounds, somebody still needs to win the recovery. |
+| **Save Guard** | When the ball heads out, one player reads the potential save while another covers a catcher in the blue. | Watching the boundary leaves the blue open. If the save lands in bounds, somebody still needs to win the recovery. |
 
 ## Sideline cues and game management
 

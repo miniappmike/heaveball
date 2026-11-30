@@ -1,6 +1,6 @@
 const rand=Math.random, clamp=(n,a,b)=>Math.min(b,Math.max(a,n)), dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
-const tackling=11;
-const traits=['Arm Strength','Throw Accuracy','Strength','Speed','Jump','Hands','Reaction','Discipline','IQ','Kicking','Agility','Tackling'];
+const tackling=10;
+const traits=['Arm Strength','Throw Accuracy','Strength','Speed','Jump','Hands','Reaction','Discipline','IQ','Agility','Tackling'];
 // The pre-modern Boston clubs (1977-1982), from the league's teams sheet (Program ID U-PRE-1..10).
 // short is the scoreboard name used in the play-by-play; strength is the sheet's target roster strength;
 // history is the sheet's program history.
@@ -81,9 +81,9 @@ const closeGameHurry=120,desperationWindow=8;
 const momentumTuning={push:{forced:12,unforced:8,takeaway:15,2:7,3:9,5:12,penalty:4},
  chain:[1,1.25,1.5],counter:1.5,halfLife:150,deadZone:15,effect:.04,discipline:1.5,settle:.2,
  surgeAt:30,surgeTime:180,surgeEffect:.35,surgeCooldown:240,surgePhysical:true,surgeSpeedCap:5,comeback:1};
-// Mental traits momentum moves: Throw Accuracy, Hands, Reaction, Discipline, IQ, Kicking, Tackling. A surge with
+// Mental traits momentum moves: Throw Accuracy, Hands, Reaction, Discipline, IQ, Tackling. A surge with
 // surgePhysical also moves Speed, Jump and Agility; Speed moves at most surgeSpeedCap rating points either way.
-const momentumTraits=[1,5,6,7,8,9,11],surgeTraits=[1,3,4,5,6,7,8,9,10,11];
+const momentumTraits=[1,5,6,7,8,10],surgeTraits=[1,3,4,5,6,7,8,9,10];
 const momentumDeadZone=momentumTuning.deadZone;
 // Blowouts: in the second half a deficit is out of reach when it exceeds blowoutBase plus comebackPerMinute
 // points per minute left (25 with 5:00 left, 13 with 2:00, 9 with 1:00). Out of reach, the trailing team stops
@@ -133,7 +133,13 @@ const TRAFFIC_DEFLECT=3,trafficRadius=3;
 // Defensive gambles: a smart, quick, fast defender (IQ, Reaction and Speed average 68+) sometimes
 // jumps a long pass. GAMBLE_RATE is the attempt chance for an eligible top defender; success runs
 // 30-50% with those ratings. A miss leaves the defender stumbling out of position.
-const GAMBLE_RATE=.5,gambleSkill=68,gambleMiss=1.6,gambleBurst=1.1;
+const GAMBLE_RATE=1.3,gambleSkill=60,gambleMiss=1.6,gambleBurst=1.1;
+// A defender this close to the receiver when the ball arrives always makes it a contested catch.
+const CONTEST_RANGE=2.2;
+// How far beyond their reach a player can dive for an airborne save.
+const SAVE_DIVE=1.6;
+// How far above their standing reach a player can leap for an airborne save at the sideline.
+const SAVE_LEAP=1.1;
 // Extra chance per contested recovery that a fumble squirts loose again (up to six bobbles instead of three).
 const FUMBLE_SCRAMBLE=.14;
 // Smothering: a taller, faster defender pressing the passer widens the throw's scatter, adds a chance
@@ -175,10 +181,10 @@ function flightAt(flight,t){
      motion=arcFlight(bounce,flight.end,flight.duration*(1-bounceF),local,ballRadius,endHeight,flight.secondArc);
    }
  }else{
-   const arc=flight.arcHeight??Math.min(flight.kicker?5.8:2.2,gravity*flight.duration**2/8);
+   const arc=flight.arcHeight??Math.min(flight.saver?5.8:2.2,gravity*flight.duration**2/8);
    motion=arcFlight(flight.start,flight.end,flight.duration,f,startHeight,endHeight,arc);
  }
- motion.spin=t*(flight.kicker?21:flight.passType==='line'?24:flight.passType==='lob'?11:16);
+ motion.spin=t*(flight.saver?21:flight.passType==='line'?24:flight.passType==='lob'?11:16);
  return motion;
 }
 function advanceLooseBall(ball,dt){
@@ -319,7 +325,7 @@ function player(team,i,name){
  const role=i<4?(team===0?i<2:i>=2)?'Heaver':i===2||i===0?'Heaver':'Runner':i===4?'Runner':'Anchor';
  const ranges={Heaver:[68,76,170,220],Runner:[67,76,155,240],Anchor:[71,77,200,260]}[role];
  const [low,high,light,heavy]=ranges,h=rand(),height=low+(high-low)*(h+rand())/2,weight=light+(heavy-light)*((rand()<.5?h:rand())+rand())/2;
- const fav={Heaver:[0,1],Runner:[5,10],Anchor:[2,tackling]}[role];
+ const fav={Heaver:[0,1],Runner:[5,9],Anchor:[2,tackling]}[role];
  const ratings=traits.map((_,j)=>{let mode=fav.includes(j)?75:60,u=rand();return Math.round(u<(mode-20)/80?20+Math.sqrt(u*80*(mode-20)):100-Math.sqrt((1-u)*80*(100-mode)))});
  let side=i<4?([1,-1,-1,1][i]):(i<6?team*2-1:1-team*2);
  let hx=25+side*(i<4?13:i===4?17:i===5?10:i===6?7:12),hy=i<4?(i<2?7:27)+(team?1.6:-1.6):17+(i%3-1)*2;
@@ -400,7 +406,7 @@ function match(report,clubPick,options={}){
  s.defenses=teams.map(()=>Math.floor(rand()*defenses.length));
  // Each side's best Runner and Heaver on the field; recomputed after substitutions.
  const findStars=()=>teams.map((_,team)=>['Runner','Heaver'].map(role=>{
-   const weights=role==='Runner'?[[3,.34],[10,.27],[5,.17],[2,.13],[8,.09]]:
+   const weights=role==='Runner'?[[3,.34],[9,.27],[5,.17],[2,.13],[8,.09]]:
      [[1,.42],[0,.29],[8,.19],[7,.10]];
    const rating=p=>weights.reduce((sum,[trait,weight])=>sum+p.ratings[trait]*weight,0);
    const pool=players.filter(p=>p.team===team&&p.role===role);
@@ -466,7 +472,7 @@ function match(report,clubPick,options={}){
      pair(p=>-dist(p,spot)+p.ratings[6]*.015+(oldAssignments.get(p)?.home?1:0)-(p.blocked?2:0),{shoulder:0,home:true});
    }
    const threat=q=>4.4-.27*dist(q,center)-.065*dist(q,focus)+q.ratings[5]*.028+
-     (q.role==='Runner'?q.ratings[10]*.017:0)+(blue(q)?1.5:0)+(q===cutter?1:0);
+     (q.role==='Runner'?q.ratings[9]*.017:0)+(blue(q)?1.5:0)+(q===cutter?1:0);
    const mark=(q,extra={})=>pair(p=>{
      if(legalX(p,q.x)!==q.x)return -Infinity;
      const hold=oldAssignments.get(p)?.mark===q?(scheme.switches?.25:1.5):0;
@@ -508,7 +514,16 @@ function match(report,clubPick,options={}){
    }
    const lane=lanePosition(focus,clamp(depth*.68,ringRadius+.8,8),(p.i-3.5)*1.35);
    const shade=star?.07:scheme.shade*clamp((dist(mark,center)-2)/11,0,1);
-   const spot={x:goal.x+(lane.x-goal.x)*shade,y:goal.y+(lane.y-goal.y)*shade};
+   let spot={x:goal.x+(lane.x-goal.x)*shade,y:goal.y+(lane.y-goal.y)*shade};
+   // Awareness: a receiver within throwing range of the ball is played tight, on the passer's side of them, so a
+   // throw there arrives with a defender at the catch. Sharper defenders (IQ, Discipline) sit tighter.
+   if(carrier&&carrier.team===off&&mark!==carrier){
+     const toBall=dist(mark,carrier)||1,near=clamp((16-toBall)/8,0,1);
+     if(near>0){
+       const deny={x:mark.x+(carrier.x-mark.x)/toBall*.9,y:mark.y+(carrier.y-mark.y)/toBall*.9},aw=clamp(.3+.45*judgment(p),.2,.75)*near;
+       spot={x:spot.x+(deny.x-spot.x)*aw,y:spot.y+(deny.y-spot.y)*aw};
+     }
+   }
    // Passing-lane zone markers keep their ring-side shade and lean slightly into the throwing lane.
    if(scheme.lanes){
      const d=dist(focus,mark)||1,step=Math.min(scheme.laneStep??99,(scheme.laneCut??.26)*d);
@@ -665,7 +680,7 @@ function match(report,clubPick,options={}){
    const traits=s.surge&&M.surgePhysical?surgeTraits:momentumTraits;
    for(const p of players.concat(bench)){
      const k=momentumScale(p.team);
-     for(let j=0;j<12;j++){
+     for(let j=0;j<traits.length;j++){
        const f=!traits.includes(j)?0:j===7&&k<0?M.discipline*k:k;
        const change=s.surge&&j===3?clamp(p.base[j]*f,-M.surgeSpeedCap,M.surgeSpeedCap):p.base[j]*f;
        p.ratings[j]=clamp(p.base[j]+change,1,100);
@@ -823,7 +838,7 @@ function restartAfterPause(team,side,index){stoppage();delayedRestart={team,side
  function tackleLane(p,d){
    lane.challenged=true;
    const {form,strength,drive,impact}=contactMatchup(p,d);
-   const balance=p.ratings[10]-d.ratings[10];
+   const balance=p.ratings[9]-d.ratings[9];
    const lungeChance=clamp(.43+(form-d.ratings[2])*.005+(impact-3)*.07,.20,.75);
    if(rand()<lungeChance){
      log(d.name+' lunges to stop '+p.name+' at the spot');
@@ -1353,57 +1368,76 @@ function restartAfterPause(team,side,index){stoppage();delayedRestart={team,side
  function findRescuer(flight,active){
    const spot=flightAt(flight,flight.duration);
    const sidelineDistance=spot.y<0?-spot.y:spot.y-34;
-   if(sidelineDistance<=0||sidelineDistance>1.8||spot.x<.8||spot.x>49.2||spot.vz>=0)return null;
-   let best=null,bestMargin=0;
+   if(sidelineDistance<=0||sidelineDistance>5||spot.x<.8||spot.x>49.2||spot.vz>=0)return null;
+   // A ball sailing well past the line is played where it crosses it, not where it would land.
+   if(sidelineDistance>1.2){const k=1-(sidelineDistance-1.2)/Math.max(.1,Math.abs(spot.y-flight.start.y));spot.x=flight.start.x+(spot.x-flight.start.x)*clamp(k,0,1);spot.y=spot.y<0?-1.2:35.2}
+   // Any teammate who can get within diving range chases it (SAVE_DIVE beyond their reach); the closest arrival wins.
+   let best=null,bestMargin=-SAVE_DIVE;
    for(const p of players){
      if(p===flight.thrower||p.team!==flight.thrower.team||!active(p)||p.blocked||
-        legalX(p,spot.x)!==spot.x||spot.z>saveHeight(p))continue;
+        legalX(p,spot.x)!==spot.x||spot.z>saveHeight(p)+SAVE_LEAP)continue;
      const gap=dist(p,spot)||.001;
      const pace=topSpeed(p.ratings[3]);
      const toward=((spot.x-p.x)*p.vx+(spot.y-p.y)*p.vy)/gap;
      const time=Math.max(0,flight.duration/ballSpeedMultiplier-saveReaction(p));
-     const accel=acceleration(p.ratings[10]);
+     const accel=acceleration(p.ratings[9]);
      const building=Math.min(time,Math.max(0,(pace-toward)/accel));
      const run=toward*building+.5*accel*building**2+pace*(time-building);
      const edgeGap=spot.y<0?Math.max(0,p.y):Math.max(0,34-p.y);
-     const margin=Math.max(0,run)-Math.max(edgeGap+.15,gap-saveReach(p));
+     const margin=Math.max(0,run)-Math.max(edgeGap*.4,gap-saveReach(p));   // reaching or diving over the line counts
      if(margin>bestMargin){best=p;bestMargin=margin}
    }
    return best;
  }
- function rescueKick(kicker,active){
+ function rescueSave(saver,active){
    const start={x:pass.x,y:pass.y},startHeight=pass.z;
    const inward=start.y<0?1:-1;
-   const skill=(kicker.ratings[9]-20)/80;
-   const reach=saveReach(kicker);
-   const stretch=dist(kicker,start)/reach;
-   const outward=Math.max(0,-kicker.vy*inward)/topSpeed(kicker.ratings[3]);
+   // A hand save: Hands does most of the work, with Jump and Reaction for getting a hand to the ball in time.
+   const skill=(saver.ratings[5]*.5+saver.ratings[4]*.25+saver.ratings[6]*.25-20)/80;
+   const reach=saveReach(saver);
+   const stretch=dist(saver,start)/reach;
+   const outward=Math.max(0,-saver.vy*inward)/topSpeed(saver.ratings[3]);
    const quality=clamp(.8+skill*.35-stretch*.36-outward*.22,0,1);
-   if(rand()>.19+quality*.55)return false;
+   // A ball within easy reach is a one-handed sideline save; a stretched or fast-moving saver dives over the line.
+   const diving=stretch>.55||outward>.45;
+   if(rand()>.8+quality*.18)return false;
 
-   // Project the kick from the contact point at the chosen horizontal and vertical speeds.
+   // Project the save from the contact point at the chosen horizontal and vertical speeds.
    const endHeight=1.12;
    const lift=3.7+quality*3;
    let duration=(lift+Math.sqrt(lift**2+2*gravity*(startHeight-endHeight)))/gravity;
-   const angle=clamp(kicker.vx*.055+(rand()-.5)*(1.10-quality*.67),-.65,.65);
+   const angle=clamp(saver.vx*.055+(rand()-.5)*(1.10-quality*.67),-.65,.65);
    const range=(3.5+quality*6.5)*duration;
    let end={x:clamp(start.x+Math.sin(angle)*range,.8,49.2),y:start.y+inward*Math.cos(angle)*range};
-   const centerOutlet=players.find(q=>q!==kicker&&active(q)&&blue(q)&&legalX(q,q.x)===q.x&&dist(q,start)<=17.5);
+   const centerOutlet=players.find(q=>q!==saver&&active(q)&&blue(q)&&legalX(q,q.x)===q.x&&dist(q,start)<=17.5);
    if(centerOutlet&&quality>.54&&rand()<.05+skill*.06){
      end={x:centerOutlet.x,y:centerOutlet.y};
      duration=dist(start,end)/(12+quality*3);
    }
    const lookForFive=blue(end);
-   const target=players.filter(q=>q!==kicker&&active(q)&&!noPossession(q)&&
+   const target=players.filter(q=>q!==saver&&active(q)&&!noPossession(q)&&
      legalX(q,end.x)===end.x&&dist(q,end)<4.5)
      .reduce((a,b)=>!a||dist(b,end)<dist(a,end)?b:a,null);
-   log(kicker.name+(lookForFive?' kicks the airborne save toward the blue':' kicks the airborne save back in bounds'));
-   pass={start,end,target,kicker,lookForFive,startHeight,endHeight,elapsed:0,duration,arcHeight:gravity*duration**2/8};
+   log(saver.name+(diving?' dives over the line and saves it ':' reaches over the line and saves it ')+(lookForFive?'toward the blue':'back in bounds'));
+   pass={start,end,target,saver,lookForFive,startHeight,endHeight,elapsed:0,duration,arcHeight:gravity*duration**2/8};
    Object.assign(pass,flightAt(pass,0));
    return true;
  }
+ // Defensive awareness: when the ball is thrown, the one or two nearest defenders who can reach the catch point
+ // before the ball (after their reaction) break on it. Sharper defenders (IQ, Discipline) read it more often.
+ function breakers(pass,off){
+   if(pass.breakers)return pass.breakers;
+   const set=new Set(),time=pass.duration/ballSpeedMultiplier;
+   const near=players.filter(d=>d.team!==off&&!d.blocked&&!(d.stumble>0)&&!d.sidelined&&!d.subbing&&!d.entering)
+     .map(d=>({d,g:dist(d,pass.end)})).sort((a,b)=>a.g-b.g).slice(0,2);
+   for(const {d,g} of near){
+     const reach=topSpeed(d.ratings[3])*Math.max(0,time-saveReaction(d))+1.2;
+     if(g<11&&g<reach+CONTEST_RANGE&&rand()<.6+.35*judgment(d))set.add(d);
+   }
+   return pass.breakers=set;
+ }
  function considerGamble(pass,active,off){
-   if(s.overtime||pass.bounceF||pass.kicker||dist(pass.start,pass.end)<12||noPossession(pass.end))return;
+   if(s.overtime||pass.bounceF||pass.saver||dist(pass.start,pass.end)<10||noPossession(pass.end))return;
    const f=.9,spot=flightAt(pass,pass.duration*f),time=pass.duration*f/ballSpeedMultiplier;
    // Passers with low IQ and Discipline telegraph their throws: more gambles, and earlier reads.
    const thrower=pass.thrower,tell=clamp(1+((70-thrower.ratings[8])+(70-thrower.ratings[7]))/40,.5,2);
@@ -1418,13 +1452,13 @@ function restartAfterPause(team,side,index){stoppage();delayedRestart={team,side
      const k=clamp((skill-gambleSkill)/(95-gambleSkill),0,1),read=(.15+.25*k)*tell;
      const gap=dist(d,spot),reachable=topSpeed(d.ratings[3])*gambleBurst*(1-.15*fatigue(d))*(time+read)*.6+.5;
      const reachHeight=d.height/36+.39+d.ratings[4]*.0115;
-     if(!pass.target||dist(d,pass.target)>(desperateD?6.5:4.5)||gap<1.5||gap>9||gap>reachable||spot.z>reachHeight+.3||legalX(d,spot.x)!==spot.x)continue;
+     if(!pass.target||dist(d,pass.target)>(desperateD?8:6)||gap<1.5||gap>9||gap>reachable||spot.z>reachHeight+.3||legalX(d,spot.x)!==spot.x)continue;
      if(!best||skill>best.skill)best={d,skill};
    }
    if(!best)return;
    const k=clamp((best.skill-gambleSkill)/(95-gambleSkill),0,1);
    if(rand()>=Math.min(.95,GAMBLE_RATE*(.4+.6*k)*tell*(allOut(best.d.team)?1.8:1)))return;
-   pass.gamble={d:best.d,spot,f,success:.30+.20*k,done:false};
+   pass.gamble={d:best.d,spot,f,success:.45+.25*k,done:false};
    s.gambles.attempts++;
    log(best.d.name+' reads the long pass and jumps the route');
  }
@@ -1436,6 +1470,7 @@ function restartAfterPause(team,side,index){stoppage();delayedRestart={team,side
    if(there&&rand()<g.success){
      s.gambles.wins++;
      if(rand()<clamp(.35+(d.ratings[5]-60)*.01,.2,.6)){intercept(d,true);return true}
+     if(rand()<clamp(.5-(d.ratings[5]-60)*.008,.25,.65)){log(d.name+' jumps the route but cannot hold the interception');looseFromPass(d,'quiet');return true}
      log(d.name+' gets a hand on the long pass');looseFromPass(d,'bat');return true;
    }
    d.stumble=gambleMiss;
@@ -1469,17 +1504,19 @@ function restartAfterPause(team,side,index){stoppage();delayedRestart={team,side
    const flight=pass,motion=flightAt(flight,flight.elapsed??flight.duration);
    const {x,y,z}=motion;
    const speed=Math.hypot(motion.vx,motion.vy)||1,dx=motion.vx/speed,dy=motion.vy/speed;
-   const source=flight.thrower||flight.kicker;
+   const source=flight.thrower||flight.saver;
    if(mode==='bat'||mode==='tip'){
      actor.stats.pbu++;
      log(actor.name+(mode==='bat'?' bats down the pass':' tips the pass')+' · ball live');
+   }else if(actor&&mode==='quiet'){
+     actor.stats.pbu++;
    }else if(actor){
-     if(!flight.kicker&&actor.team===source.team)actor.stats.drp++;
+     if(!flight.saver&&actor.team===source.team)actor.stats.drp++;
      log(actor.name+' drops it off the body · ball live');
    }else{
      log('Incomplete · ball skips on');
    }
-   spill(actor||source,mode==='bat'||mode==='tip'?'deflection':flight.kicker?'save':'drop',x,y);
+   spill(actor||source,mode==='bat'||mode==='tip'||mode==='quiet'?'deflection':flight.saver?'save':'drop',x,y);
    loose.responsible=source;
    loose.z=z;loose.spin=motion.spin;
    if(mode==='rebound'){
@@ -1504,7 +1541,7 @@ function restartAfterPause(team,side,index){stoppage();delayedRestart={team,side
    const passDetail=scoringPassYards===null?'a pass':'a '+scoringPassYards+'-yard pass';
    const summaries={1:'Recovered a fumble in the center zone',2:'Carried the ball through the ring',
      3:scoringThrower?'Caught '+passDetail+' from '+scoringThrower.name+' at the ring':
-       'Caught '+passDetail+' in the center zone and broke the ring line',5:'Caught an airborne save kick in the center zone'};
+       'Caught '+passDetail+' in the center zone and broke the ring line',5:'Caught an airborne save in the center zone'};
    const distance=n===3&&scoringPassYards!==null?' · '+scoringPassYards+'-yard pass':'';
    const detail='scores '+n+distance;
    points(p,n,summaries[n],detail);
@@ -1823,7 +1860,7 @@ function restartAfterPause(team,side,index){stoppage();delayedRestart={team,side
      const defenders=support.filter(q=>q.team===d.team),attackers=support.filter(q=>q.team===p.team);
      const tackleSkill=(d.ratings[tackling]*.58+d.ratings[8]*.24+d.ratings[2]*.18)+
        defenders.reduce((sum,q)=>sum+(q.ratings[tackling]*.55+q.ratings[8]*.25+q.ratings[2]*.2)*.18,0);
-     const ballControl=p.ratings[2]*.47+p.ratings[5]*.30+p.ratings[8]*.15+p.ratings[10]*.08+
+     const ballControl=p.ratings[2]*.47+p.ratings[5]*.30+p.ratings[8]*.15+p.ratings[9]*.08+
        attackers.reduce((sum,q)=>sum+q.ratings[2]*.13,0);
      pile.tackleProgress+=dt*clamp(.025+(tackleSkill-ballControl)*.0012-forceEdge*.08,.006,.19);
      const fumbleRate=clamp(.0015+(defendForce-attackForce)*.000012+(72-p.ratings[5])*.00012,.0004,.018);
@@ -1840,7 +1877,7 @@ function restartAfterPause(team,side,index){stoppage();delayedRestart={team,side
      }
      const losing=forceEdge<-.05||stalled||drivenBack;
      if(losing){
-       pile.escapeProgress+=dt*clamp(.015+(p.ratings[8]+p.ratings[10]-100)*.0009-forceEdge*.08,.006,.12);
+       pile.escapeProgress+=dt*clamp(.015+(p.ratings[8]+p.ratings[9]-100)*.0009-forceEdge*.08,.006,.12);
        if(pile.escapeProgress>=1){
          log(p.name+' pulls out of the pile for a quadrant reset');stoppage();
          s.contact=pile=null;restart(p.team,undefined,nearestQuadrant(p));return;
@@ -1909,8 +1946,12 @@ function restartAfterPause(team,side,index){stoppage();delayedRestart={team,side
  const choices=Array.from({length:5},()=>({x:25+(p.x<25?-1:1)*(depth+rand()*10),y:p.y<17?6+rand()*4.8:23.2+rand()*4.8}));
  p.angle=choices.sort((a,b)=>(Math.min(5,clearance(b,off))-.65*dist(b,center))-(Math.min(5,clearance(a,off))-.65*dist(a,center)))[0]
  }tx=p.angle.x;ty=p.angle.y}}
- else if(pass?.kicker===p&&(p.y<.7||p.y>33.3)){tx=p.x;ty=p.y<17?1.3:32.7}
+ else if(pass?.saver===p&&(p.y<.7||p.y>33.3)){tx=p.x;ty=p.y<17?1.3:32.7}
  else if(pass&&p===pass.target&&(!pass.wide||pass.elapsed>=saveReaction(p)*ballSpeedMultiplier)){
+   tx=pass.end.x;ty=pass.end.y;
+ }
+ else if(pass&&p.team!==off&&!pass.saver&&!pass.wide&&breakers(pass,off).has(p)&&pass.elapsed>=saveReaction(p)*ballSpeedMultiplier){
+   // Break on the ball: the nearest defenders who can get there in time attack the catch point.
    tx=pass.end.x;ty=pass.end.y;
  }
  else if(lane){
@@ -1964,7 +2005,7 @@ function restartAfterPause(team,side,index){stoppage();delayedRestart={team,side
    const side=carrier.x<center.x?-1:1;
    tx=center.x+side*3.8;ty=center.y+(carrier.y<17?-3.8:3.8);
  }
- else if(p===blueTrap&&pass&&!pass.wide&&!pass.kicker&&p.team!==off&&blue(pass.end)){
+ else if(p===blueTrap&&pass&&!pass.wide&&!pass.saver&&p.team!==off&&blue(pass.end)){
    tx=pass.end.x;ty=pass.end.y;
  }
  else if(p===swing?.cutter){
@@ -2050,7 +2091,7 @@ function restartAfterPause(team,side,index){stoppage();delayedRestart={team,side
  const tired=fatigue(p);
  const speedLoss=tired*(p===carrier ? .26 : .15);
  // A gambling defender already broke on the read, so they are at full speed with no ramp-up.
- const a=gambling?99:acceleration(p.ratings[10])*(1-.14*tired)*dt;
+ const a=gambling?99:acceleration(p.ratings[9])*(1-.14*tired)*dt;
  let dx=tx-p.x,dy=ty-p.y,d=Math.hypot(dx,dy),v=Math.min(speed,d*2*playerSpeedMultiplier);
  if(p===carrier&&p.energy<.24&&!stationary)readTime=Math.min(readTime,1);
  v*=1-(p===carrier&&lane&&!gripping?Math.min(.18,speedLoss):speedLoss);
@@ -2059,7 +2100,7 @@ function restartAfterPause(team,side,index){stoppage();delayedRestart={team,side
  if(p.blocked>0)v*=leavingRing ? .5 : .12;
  const dvx=dx/(d||1)*v-p.vx,dvy=dy/(d||1)*v-p.vy,k=Math.min(1,a/(Math.hypot(dvx,dvy)||1));
  p.vx+=dvx*k;p.vy+=dvy*k;
- const outsideCatch=pass?.rescuer===p||pass?.kicker===p&&(p.y<.7||p.y>33.3);
+ const outsideCatch=pass?.rescuer===p||pass?.saver===p&&(p.y<.7||p.y>33.3);
  // Players running off or sprinting on may be outside the lines; everyone else stays in.
  const offField=p.subbing||p.entering;
  movePlayer(p,clamp(p.x+p.vx*dt,offField?-5:.7,offField?55:49.3),
@@ -2109,17 +2150,17 @@ function restartAfterPause(team,side,index){stoppage();delayedRestart={team,side
  }
  if(pass){const priorF=pass.elapsed/pass.duration;pass.elapsed+=dt*ballSpeedMultiplier;const f=Math.min(1,pass.elapsed/pass.duration);Object.assign(pass,flightAt(pass,pass.elapsed));
  if(pass.bounceF&&priorF<pass.bounceF&&f>=pass.bounceF&&
-    deadNoPossession({...pass.bouncePoint,z:ballRadius},(pass.kicker||pass.thrower).team,pass.thrower||pass.kicker))return;
- if(refereeHit(pass,(pass.kicker||pass.thrower).team,pass.thrower||pass.kicker))return;
+    deadNoPossession({...pass.bouncePoint,z:ballRadius},(pass.saver||pass.thrower).team,pass.thrower||pass.saver))return;
+ if(refereeHit(pass,(pass.saver||pass.thrower).team,pass.thrower||pass.saver))return;
  if(pass.wide){
-   const kicker=pass.rescuer;
+   const saver=pass.rescuer;
    const outside=pass.y<0||pass.y>34;
-   if(outside&&kicker&&active(kicker)&&!kicker.blocked&&(kicker.y<0||kicker.y>34)&&
-      pass.vz<0&&pass.z<=saveHeight(kicker)&&dist(kicker,pass)<=saveReach(kicker)){
-     if(rescueKick(kicker,active))return;
-     log(kicker.name+' misses the airborne save · ball out');
+   if(outside&&saver&&active(saver)&&!saver.blocked&&
+      pass.vz<0&&pass.z<=saveHeight(saver)+SAVE_LEAP&&dist(saver,pass)<=saveReach(saver)+(f>=1?SAVE_DIVE:0)){
+     if(rescueSave(saver,active))return;
+     log(saver.name+' misses the airborne save · ball out');
    }else if(f<1)return;
-   else log(kicker?kicker.name+' cannot reach the airborne save · ball out':'Ball out of bounds');
+   else log(saver?saver.name+' cannot reach the airborne save · ball out':'Ball out of bounds');
    pass.thrower.stats.to++;unforced(1-off);
    call('Turnover',pass.thrower,'throws out of bounds · '+possessionText(1-off));
    restartAfterPause(1-off,undefined,nearestQuadrant(pass));
@@ -2128,7 +2169,7 @@ function restartAfterPause(team,side,index){stoppage();delayedRestart={team,side
  if(resolveGamble(f))return;
  // A defender in the flight path can jump the pass before it reaches the receiver.
  const crowd=spot=>1+TRAFFIC_DEFLECT*Math.max(0,players.filter(q=>q!==pass.thrower&&active(q)&&dist(q,spot)<trafficRadius).length-2);
- if(!pass.wide&&!pass.kicker&&f>.15&&f<.87&&!noPossession(pass)){
+ if(!pass.wide&&!pass.saver&&f>.15&&f<.87&&!noPossession(pass)){
    let defender=null,bestRead=null;
    const inBlue=blue(pass);
    for(const q of players){
@@ -2152,20 +2193,22 @@ function restartAfterPause(team,side,index){stoppage();delayedRestart={team,side
    }
  }
  if(f>=1){
-   const target=pass.target,save=!!pass.kicker;
-   const eligible=players.filter(q=>active(q)&&!(q.stumble>0)&&q!==pass.kicker&&q.y>=0&&q.y<=34&&
+   const target=pass.target,save=!!pass.saver;
+   const eligible=players.filter(q=>active(q)&&!(q.stumble>0)&&q!==pass.saver&&q.y>=0&&q.y<=34&&
      (!save||!noPossession(q))&&
      pass.z<=q.height/36+.39+q.ratings[4]*.0115&&
      dist(q,pass)<1.5+q.ratings[4]*.012+(save?0:(q.height-72)*.014));
    const catchPosition=q=>dist(q,pass)-(q===target ? .65 : 0);
    eligible.sort((a,b)=>catchPosition(a)-catchPosition(b));
    let q=eligible[0];
-   const opponent=q&&eligible.find(other=>other.team!==q.team&&dist(other,q)<2.2);
+   let opponent=q&&eligible.find(other=>other.team!==q.team&&dist(other,q)<CONTEST_RANGE);
+   // A defender at the receiver's hip contests even when they cannot reach the ball themselves: hands in, bodies together.
+   if(q&&!opponent&&!save&&q.team===off)opponent=players.find(d=>d.team!==off&&active(d)&&!d.blocked&&!(d.stumble>0)&&dist(d,q)<CONTEST_RANGE)||null;
    const contested=!save&&Boolean(opponent);
    const defender=contested?(q.team===off?opponent:q):null;
    const receiver=contested?(q.team===off?q:opponent):null;
    const contestEdge=contested?clamp(catchContest(defender)-catchContest(receiver),-.25,.25):0;
-   if(contested){
+   if(contested&&eligible.includes(defender)){
      q=catchPosition(defender)-contestEdge<catchPosition(receiver)?defender:receiver;
    }
    const hands=q?.ratings[5]??50;
@@ -2184,6 +2227,8 @@ function restartAfterPause(team,side,index){stoppage();delayedRestart={team,side
        catchChance=1-clamp(.006+(70-hands)*.00009+(70-accuracy)*.00005+difficulty,.002,.015);
      }
    }
+   // A defender who wins position in a contested catch is fighting the receiver for it: the pick is harder to hold.
+   if(contested&&q===defender)catchChance-=.2+clamp((70-hands)*.003,-.06,.12);
    const cleanCatch=clamp(catchChance,.10,.998);
    const roll=q?rand():1;
    if(contested){
@@ -2194,6 +2239,8 @@ function restartAfterPause(team,side,index){stoppage();delayedRestart={team,side
      const tipEnd=Math.min(1,cleanCatch+lateTipWindow*passDeflectionMultiplier);
      const tipStart=tipEnd-(tipWindow+lateTipWindow)*passDeflectionMultiplier;
      if(roll>=tipStart&&roll<=tipEnd){
+       // A defender who won position gets both hands on it about half the time, and the receiver's fight knocks it loose.
+       if(q===defender&&rand()<.45){log(defender.name+' cannot hold the contested interception · ball live');looseFromPass(defender,'quiet');return}
        looseFromPass(defender,rand()<.53?'tip':'bat');return;
      }
    }
@@ -2377,11 +2424,14 @@ function restartAfterPause(team,side,index){stoppage();delayedRestart={team,side
    end.y+=((target.y-p.y)/gap)*extra;
  }
  const strategyRisk=s.playbooks[off].risk*(defenses[s.defenses[off]].ownRisk||1);
- // An accuracy miss can sail wide, with no extra hang time for a pursuer.
+ // An accuracy miss sails past its receiver, still on the line toward them: long and a little to one side. Near the
+ // sideline that carries it out of bounds within reach of the receiver, who can chase it for an airborne save.
  if(rand()<(110-p.ratings[1])*(protect(off)?.000055:.00048)*strategyRisk+SMOTHER_WIDE*(smother?.level||0)){
-   end={x:clamp(end.x,.8,49.2),y:target.y<17?-1:35};
+   const gap=dist(p,target)||1,ux=(target.x-p.x)/gap,uy=(target.y-p.y)/gap,over=1.6+rand()*2.6,drift=(rand()-.5)*2.4;
+   end={x:clamp(target.x+ux*over-uy*drift,.8,49.2),y:target.y+uy*over+ux*drift};
    if(passType!=='line'&&passType!=='overthrow')passType='lob';
  }
+ end.x=clamp(end.x,.8,49.2);
  const wide=end.x<0||end.x>50||end.y<0||end.y>34;
  const start={x:p.x,y:p.y};
  const baseDuration=Math.max(.04,dist(p,end)/handPassSpeed(p.ratings[0]));
@@ -2431,7 +2481,7 @@ function restartAfterPause(team,side,index){stoppage();delayedRestart={team,side
  }
  if(pressure&&(run||Math.abs(p.y-17)<=5)&&p.jukeWait<=0){
    p.jukeWait=2+rand()*2;
-   const chance=clamp(.44+(p.ratings[10]+p.ratings[3]-pressure.ratings[6]-pressure.ratings[10])*.006,.12,.78);
+   const chance=clamp(.44+(p.ratings[9]+p.ratings[3]-pressure.ratings[6]-pressure.ratings[9])*.006,.12,.78);
    if(rand()<chance){
      let dx=25-p.x,dy=17-p.y,gap=Math.hypot(dx,dy)||1;
      let options=[-1,1].map(k=>({x:clamp(p.x+dx/gap-k*dy/gap*3,.8,49.2),y:clamp(p.y+dy/gap+k*dx/gap*3,.8,33.2)}));

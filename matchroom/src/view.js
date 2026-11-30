@@ -133,21 +133,21 @@ function briefing(){
      '<span class="sr-only">'+teams[team]+' </span>'+row[trait].toFixed(1)+'</span>').join('')+'</dd></dl></li>').join('');
  el('overall-0').textContent=overall[0].toFixed(1);
  el('overall-1').textContent=overall[1].toFixed(1);
- // Spread model refitted on 339 simulated full matches after the fatigue, defensive-pressure and Carrier pressure changes (see summary.md, "Spread forecast").
+ // Spread model refitted 2026-11-30 on 100 new simulated full matches after the contested-catch, defensive-awareness and
+ // airborne-save changes (ridge toward the previous weights; see summary.md, "Spread forecast").
  // Expected team points = base + own trait averages + opponent trait averages + own playbook + opponent defense + own defense tempo.
  const forecast=()=>{
-   // Base raised 0.6 from the fit to account for the first-half hurry-up and coach adjustments (about +1.3 combined).
-   const W={base:29.9,
-     own:[.065,.165,-.024,-.03,.114,.072,-.038,-.068,.091,-.042,.187,.047],
-     opp:[-.002,-.057,-.096,.069,-.176,-.044,-.004,.031,-.057,-.11,-.183,-.09],
-     playbook:[0,1.39,4.85,-2.13,-.398],
-     oppDefense:[0,-.521,1.31,2.58,2.61,2.72,-3.46,.007],
-     ownDefense:[0,-.613,.531,2.69,-.928,5.2,-2.43,-.676],sd:11.8};
+   const W={base:30.55,
+     own:[.062,.155,-.022,-.026,.104,.074,-.035,-.063,.083,.177,.046],
+     opp:[-.02,-.063,-.104,.056,-.172,-.04,-.007,.018,-.064,-.183,-.084],
+     playbook:[0,1.39,4.849,-2.129,-.398],
+     oppDefense:[0,-.521,1.311,2.58,2.61,2.719,-3.459,.006],
+     ownDefense:[0,-.613,.532,2.69,-.928,5.2,-2.431,-.676],sd:12.4};
    const points=[0,1].map(t=>{const o=1-t;let v=W.base+W.playbook[playbooks.indexOf(sim.playbooks[t])]+W.oppDefense[sim.defenses[o]]+W.ownDefense[sim.defenses[t]];
-     for(let j=0;j<12;j++)v+=W.own[j]*(ratings[t][j]-70)+W.opp[j]*(ratings[o][j]-70);return Math.max(0,v)});
+     for(let j=0;j<traits.length;j++)v+=W.own[j]*(ratings[t][j]-70)+W.opp[j]*(ratings[o][j]-70);return Math.max(0,v)});
    const edge=points[0]-points[1],margin=Math.round(Math.abs(edge)*2)/2;
    const erf=x=>{const t=1/(1+.3275911*Math.abs(x)),y=1-(((((1.061405429*t-1.453152027)*t)+1.421413741)*t-.284496736)*t+.254829592)*t*Math.exp(-x*x);return x<0?-y:y};
-   // Momentum surges widen results beyond what ratings predict (residual SD 12.1 → 13.2 in 400-match checks).
+   // Momentum surges widen results beyond what ratings predict: the 2026-11-30 refit (momentum on) found a 13.5-point margin SD, so 12.4 × 1.09.
    const sd=W.sd*(sim.momentumOn?1.09:1);
    const win=.5*(1+erf(Math.abs(edge)/(sd*Math.SQRT2)));
    el('spread').textContent=margin?teams[edge>0?0:1]+' −'+margin:'Pick’em';
