@@ -8803,17 +8803,20 @@ function pushHistory() {
   if (snaps.length > 160) snaps.splice(0, snaps.length - 160);
 }
 function snapAt(T) { let i = snaps.length - 1; while (i > 0 && snaps[i].t > T) i--; return snaps[Math.max(0, i)]; }
+const PLAYER_REPOSITION = 0.9;   // yards in a single engine step
 function histAt(p, T) {
   const h = p.__h; if (!h || !h.length) return { x: p.x, y: p.y, vx: 0, vy: 0, e: null };
   let i = h.length - 1; while (i > 0 && h[i].t > T) i--;
   const a = h[i], b = h[Math.min(h.length - 1, i + 1)];
   const span = b.t - a.t, f = span > 0 ? clamp((T - a.t) / span, 0, 1) : 0;
-  const jump = Math.hypot(b.x - a.x, b.y - a.y) > 2.5;
+  const jump = Math.hypot(b.x - a.x, b.y - a.y) > PLAYER_REPOSITION;
   const x = jump ? (f < 1 ? a.x : b.x) : a.x + (b.x - a.x) * f, y = jump ? (f < 1 ? a.y : b.y) : a.y + (b.y - a.y) * f;
   // velocity over the last few steps (yards per match second)
   const k = Math.max(0, i - 3), c = h[k], dtv = a.t - c.t;
-  const vx = dtv > 0 && Math.hypot(a.x - c.x, a.y - c.y) < 3 ? (a.x - c.x) / dtv : 0, vy = dtv > 0 && Math.hypot(a.x - c.x, a.y - c.y) < 3 ? (a.y - c.y) / dtv : 0;
-  return { x, y, vx, vy, e: a };
+  const moving = dtv > 0 && Math.hypot(a.x - c.x, a.y - c.y) < 1.3;
+  const vx = moving ? (a.x - c.x) / dtv : 0, vy = moving ? (a.y - c.y) / dtv : 0;
+  const reposition = i > 0 && Math.hypot(a.x - h[i - 1].x, a.y - h[i - 1].y) > PLAYER_REPOSITION;
+  return { x, y, vx, vy, e: a, reposition };
 }
 const W = (x, y, out = new THREE.Vector3()) => toWorld(x, y, out);
 const ballHeight = (z) => BALL_R + Math.max(0, (z ?? ballRadius) - ballRadius) * YD;
@@ -9457,7 +9460,9 @@ function frame(dtReal, draw = true) {
         else stt.attend = look;                                                                                                              // teammates watch the ball, never backpedal
       }
       // restarts, halftime and forced substitutions move players instantly in the engine: in the view they jog there
-      const jumped = av.ewx !== undefined && Math.hypot(w.x - av.ewx, w.z - av.ewz) > Math.max(2.5, 11 * viewDt);
+      const jumped = (h.reposition && av.historySample !== e) ||
+        (av.ewx !== undefined && Math.hypot(w.x - av.ewx, w.z - av.ewz) > Math.max(PLAYER_REPOSITION * YD, 11 * viewDt));
+      av.historySample = e;
       av.ewx = w.x; av.ewz = w.z;
       if (jumped && av.hasLast) { const x0 = av.last.P.x, z0 = av.last.P.z, d = Math.hypot(w.x - x0, w.z - z0); av.repo = { x0, z0, t: 0, dur: clamp(d / 5.2, 0.5, 3.2), px: x0, pz: z0 }; }
       const poseDt = av.repo ? dt : viewDt;
