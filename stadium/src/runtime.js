@@ -5,8 +5,8 @@
 //
 // Timeline. The view runs DELAY seconds of match time behind the engine, like a broadcast delay. Every event
 // (tackle, catch, pass, tip, score...) is therefore known before it is shown, so each motion can start early
-// enough that its contact frame lands exactly on the engine's contact moment. Pauses after tackles and scores
-// are applied in view time, and the engine never runs more than DELAY ahead of the view.
+// enough that its contact frame lands on the engine's contact moment. The view clock drives both the poses
+// and the ball, and the engine never runs more than DELAY ahead of the view.
 // =====================================================================================================
 const el = (id) => document.getElementById(id);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v)), lerp = (a, b, t) => a + (b - a) * t;
@@ -31,6 +31,8 @@ const KEYS = /*MOTION_KEYS*/{};
 const GAIT = Object.fromEntries(MOVES.map((m) => [m.id, m.sample(1).travel || 0]));   // ground speed (m/s) at clip rate 1
 const IDLE = MOVES.find((m) => m.id === 'idle');
 const JKEYS = Object.keys(JOINT_NAMES), JIDX = Object.fromEntries(JKEYS.map((k, i) => [k, i])), JN = JKEYS.length;
+const UPPER_BODY = JKEYS.filter((k) => /^(chest|head|upperArm|forearm|hand)/.test(k)).map((k) => JIDX[k]);
+const MIRROR_JOINT = JKEYS.map((k, i) => k.endsWith('L') ? JIDX[k.slice(0, -1) + 'R'] : k.endsWith('R') ? JIDX[k.slice(0, -1) + 'L'] : i);
 // who is who in motions that do not name their roles (measured from each clip: who holds the ball, who moves in)
 function rolesOf(id) {
   const d = LIB.get(id); if (d && d.roles) return d.roles;
@@ -187,6 +189,32 @@ function blendPose(a, b, w, out) {
   for (let j = 0; j < JN; j++) THREE.Quaternion.slerpFlat(out.q, j * 4, a.q, j * 4, b.q, j * 4, w);
   out.P.lerpVectors(a.P, b.P, w); out.Q.slerpQuaternions(a.Q, b.Q, w); return out;
 }
+const _mirrored = new Float32Array(4);
+function blendThrow(base, clip, w, mirror, out) {
+  out.copy(base);
+  out.Q.slerp(clip.Q, w);
+  for (const j of UPPER_BODY) {
+    const source = 4 * (mirror ? MIRROR_JOINT[j] : j);
+    _mirrored[0] = clip.q[source];
+    _mirrored[1] = clip.q[source + 1] * (mirror ? -1 : 1);
+    _mirrored[2] = clip.q[source + 2] * (mirror ? -1 : 1);
+    _mirrored[3] = clip.q[source + 3];
+    THREE.Quaternion.slerpFlat(out.q, j * 4, base.q, j * 4, _mirrored, 0, w);
+  }
+  return out;
+}
+function limitThrowTurn(pose, previous, dt) {
+  // Shortest-path blending can change direction as the player turns past 180 degrees from the clip.
+  // Limit the resulting turn so the palm stays continuous throughout the windup.
+  const bodyAngle = previous.Q.angleTo(pose.Q);
+  if (bodyAngle > 12 * dt) pose.Q.slerp(previous.Q, 1 - 12 * dt / bodyAngle);
+  for (const j of UPPER_BODY) {
+    const i = j * 4, a = previous.q, b = pose.q;
+    const dot = a[i] * b[i] + a[i + 1] * b[i + 1] + a[i + 2] * b[i + 2] + a[i + 3] * b[i + 3];
+    const angle = 2 * Math.acos(clamp(Math.abs(dot), 0, 1));
+    if (angle > 20 * dt) THREE.Quaternion.slerpFlat(b, i, a, i, b, i, 20 * dt / angle);
+  }
+}
 
 // ------------------------------------------------------------------ avatars
 const BALL_R = 0.105;
@@ -223,9 +251,37 @@ function applyPose(av, p, scale) {
 }
 const _hp = new THREE.Vector3(), _fp = new THREE.Vector3();
 function handWorld(av, side, out) {
-  av.group.updateMatrixWorld(true);
   av.bones[MODEL.hand[side]].getWorldPosition(out); av.bones[MODEL.forearm[side]].getWorldPosition(_fp);
   return out.addScaledVector(_hp.subVectors(out, _fp).normalize(), 0.06);
+}
+const shoulderW = new THREE.Vector3(), elbowW = new THREE.Vector3(), palmW = new THREE.Vector3();
+const reachDir = new THREE.Vector3(), elbowDir = new THREE.Vector3(), bendDir = new THREE.Vector3(), wristDir = new THREE.Vector3();
+const parentQ = new THREE.Quaternion(), reachQ = new THREE.Quaternion();
+function aimJoint(bone, from, toward, weight) {
+  if (toward.lengthSq() < 1e-8) return;
+  bone.parent.getWorldQuaternion(parentQ);
+  reachQ.setFromUnitVectors(from.normalize(), toward.normalize());
+  reachQ.multiply(parentQ).premultiply(parentQ.invert()).multiply(bone.quaternion);
+  bone.quaternion.slerp(reachQ, weight);
+}
+function reachForBall(av, side, target, weight) {
+  const shoulder = av.bones[MODEL.joint[JIDX['upperArm' + side]]], elbow = av.bones[MODEL.forearm[side]];
+  shoulder.getWorldPosition(shoulderW);
+  elbow.getWorldPosition(elbowW);
+  handWorld(av, side, palmW);
+  const upper = elbowDir.subVectors(elbowW, shoulderW).length(), lower = palmW.distanceTo(elbowW);
+  const distance = reachDir.subVectors(target, shoulderW).length();
+  if (distance < 0.02 || upper < 0.02 || lower < 0.02) return;
+  reachDir.divideScalar(distance);
+  bendDir.copy(elbowDir).addScaledVector(reachDir, -elbowDir.dot(reachDir));
+  if (bendDir.lengthSq() < 1e-8) bendDir.crossVectors(reachDir, THREE.Object3D.DEFAULT_UP);
+  const d = clamp(distance, Math.abs(upper - lower) + 0.005, upper + lower - 0.005);
+  const along = (upper * upper + d * d - lower * lower) / (2 * d);
+  bendDir.normalize().multiplyScalar(Math.sqrt(Math.max(0, upper * upper - along * along))).addScaledVector(reachDir, along);
+  aimJoint(shoulder, elbowDir, bendDir, weight);
+  elbow.getWorldPosition(elbowW);
+  handWorld(av, side, palmW);
+  aimJoint(elbow, wristDir.subVectors(palmW, elbowW), reachDir.subVectors(target, elbowW), weight);
 }
 
 // ------------------------------------------------------------------ locomotion from the match: idle, walk, jog and sprint
@@ -280,7 +336,7 @@ function locomotion(av, st, dt, out) {
   }
   else if (st.look !== null) want = st.look;
   const dy = ((want - av.yaw + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
-  av.yaw += dy * (1 - Math.exp(-Math.max(dt, 0.004) * (st.seat ? 30 : 7)));
+  av.yaw = av.hasLast ? av.yaw + dy * (1 - Math.exp(-dt * (st.seat ? 30 : 7))) : want;
   out.P.set(st.x, 0, st.z); _e.set(0, av.yaw, 0, 'YXZ'); out.Q.setFromEuler(_e);
   if (st.seat) out.P.addScaledVector(_v.set(Math.sin(av.yaw), 0, Math.cos(av.yaw)), -0.08);
   // C9: down on the turf after a tackle, then up through a crouch (no get-up clip in the library)
@@ -296,7 +352,7 @@ function locomotion(av, st, dt, out) {
 // ------------------------------------------------------------------ match, history and the delayed timeline
 let sim = null, kits = ['#888', '#888'], pals = [REF_PAL, REF_PAL];
 const STEP = 0.04, DELAY = 1.8;   // the view runs 1.8 s behind the engine: room for full wind-ups and approaches
-let camT = 0, speed = 2, userPaused = false, simT = 0, viewT = 0, hold = 0, wallT = 0, matchSerial = 0;
+let camT = 0, speed = 1, userPaused = false, simT = 0, viewT = 0, hold = 0, wallT = 0, matchSerial = 0;
 let snaps = [];            // one per engine step: ball, carrier, tackled, score and clock
 const uiq = [];            // view-time events: play-by-play, flashes, pauses, crowd and scoreboard
 const motions = [];        // scheduled and running motion instances
@@ -313,8 +369,11 @@ function chooseKits() {
 const allPeople = () => sim.players.concat(sim.bench);
 const byName = (n) => allPeople().find((p) => p.name === n) || null;
 function pushHistory() {
-  const b = sim.ball(), c = sim.ballCarrier();
-  snaps.push({ t: simT, bx: b.x, by: b.y, bz: b.z ?? 0.31, carrier: c, hand: c && c.carryHand > 0 ? 'R' : 'L', tackled: sim.tackled, score: sim.score.slice(), time: sim.time, half: sim.half, ot: sim.overtime });
+  const b = sim.ball(), c = sim.ballCarrier(), track = sim.ballTrack(), contact = sim.ballContact;
+  snaps.push({ t: simT, bx: b.x, by: b.y, bz: b.z ?? ballRadius, carrier: c, hand: c && c.carryHand > 0 ? 'R' : 'L',
+    track, motion: track && { x: track.x, y: track.y, z: track.z, vx: track.vx, vy: track.vy, vz: track.vz, spin: track.spin, omega: track.omega, elapsed: track.elapsed },
+    contact: contact && { x: contact.x, y: contact.y, z: contact.z }, restart: sim.restartEvents, tackled: sim.tackled,
+    score: sim.score.slice(), time: sim.time, half: sim.half, ot: sim.overtime });
   for (const p of allPeople().concat([sim.referee])) {
     const h = p.__h || (p.__h = []);
     h.push({ t: simT, x: p.x, y: p.y, jr: p.jersey, ht: p.height || 71, bl: Math.max(p.blocked || 0, p.screened || 0), sc: p.scrambleTime > 0 ? p.scramblePose : null, nm: p.name });
@@ -336,6 +395,8 @@ function histAt(p, T) {
   return { x, y, vx, vy, e: a };
 }
 const W = (x, y, out = new THREE.Vector3()) => toWorld(x, y, out);
+const ballHeight = (z) => BALL_R + Math.max(0, (z ?? ballRadius) - ballRadius) * YD;
+const ballWorld = (b, out) => W(b.x, b.y, out).setY(ballHeight(b.z));
 const yawOf = (dx, dz) => Math.atan2(dx, dz);
 const vel = (p) => { const h = p.__h; if (!h || h.length < 4) return { x: 0, y: 0 }; const a = h[h.length - 1], c = h[h.length - 4], dt = a.t - c.t; return dt > 0 ? { x: (a.x - c.x) / dt, y: (a.y - c.y) / dt } : { x: 0, y: 0 }; };
 const nearestOpp = (p, max = 3) => { let best = null, bd = max; for (const q of sim.players) if (q.team !== p.team) { const d = Math.hypot(q.x - p.x, q.y - p.y); if (d < bd) { bd = d; best = q; } } return best; };
@@ -368,7 +429,8 @@ function schedule(id, actors, o = {}) {
   const ai = o.anchor !== undefined ? roles.indexOf(o.anchor) : map.findIndex(Boolean);
   if (ai < 0 || !map[ai]) return null;
   // at least 0.9 s of approach before the key frame (the player runs their own track in, then joins the clip's)
-  const tc = o.tc ?? key.tc, m0 = Math.max(0, tc - Math.max(o.lead ?? 0.45, Math.min(tc, 0.9))), m1 = o.tail === undefined || o.tail === null ? def.duration : Math.min(def.duration, tc + o.tail);
+  const tc = o.tc ?? key.tc, lead = o.throwHand ? Math.min(tc, 0.55) : Math.max(o.lead ?? 0.45, Math.min(tc, 0.9));
+  const m0 = Math.max(0, tc - lead), m1 = o.tail === undefined || o.tail === null ? def.duration : Math.min(def.duration, tc + o.tail);
   const S = def.sample(tc), anchor = map[ai], la = S.players[ai].at, wa = o.at ? W(o.at.x, o.at.y) : W(anchor.x, anchor.y);
   let theta = 0;
   const bi = o.align !== undefined ? roles.indexOf(o.align) : -1;
@@ -383,9 +445,9 @@ function schedule(id, actors, o = {}) {
   if (o.theta !== undefined) theta = o.theta;
   const xq = new THREE.Quaternion().setFromAxisAngle(THREE.Object3D.DEFAULT_UP, theta);
   const xo = wa.clone().sub(_v.set(la[0], 0, la[2]).applyQuaternion(xq)); xo.y = 0;
-  const inst = { id, def, map, xf: { q: xq, o: xo }, tc, m0, m1, startT: simT - (tc - m0), tau: m0, started: false, done: false, serial: matchSerial,
-    ball: o.ball || null, holder: o.holder !== undefined ? roles.indexOf(o.holder) : -1, cacheTau: -1, cacheS: null,
-    paths: o.paths ? roles.map((r) => o.paths[r] || null) : null, avs: null, rate: o.rate || 1, meetW: o.meet ? W(o.meet.x, o.meet.y).setY(Math.max(BALL_R, (o.meet.z ?? 1) * YD)) : null };
+  const inst = { id, def, map, xf: { q: xq, o: xo }, tc, m0, m1, eventT: simT, startT: simT - (tc - m0), tau: m0, started: false, done: false, serial: matchSerial,
+    throwHand: o.throwHand, catchRole: o.meet ? ai : -1, catchHand: anchor.carryHand < 0 ? 'L' : 'R', cacheTau: -1, cacheS: null,
+    paths: o.paths ? roles.map((r) => o.paths[r] || null) : null, avs: null, rate: o.rate || 1, meetW: o.meet ? ballWorld(o.meet) : null };
   if (o.meet && S.ball) {                                   // shift (≤ 1 m) so the clip ball at the key frame sits on the match ball
     const cb = _v.fromArray(S.ball).applyQuaternion(xq).add(xo), mb = W(o.meet.x, o.meet.y), dx = mb.x - cb.x, dz = mb.z - cb.z, d = Math.hypot(dx, dz), k = d > 1 ? 1 / d : 1;
     xo.x += dx * k; xo.z += dz * k;
@@ -405,53 +467,53 @@ function onLog(msg) {
   if ((m = msg.match(/^(.+) lands a big hit on (.+?) at the catch · incomplete$/))) { const d = N(m[1]), q = N(m[2]); if (d && q) schedule(pickOf(['drop-contested-deflection-stand', 'drop-contested-catch-stand']), { Receiver: q, Defender: d }, { anchor: 'Receiver', align: 'Defender', lead: 0.45, tail: 1.6 }); return; }
   if ((m = msg.match(/^(.+) lands a big hit on (.+)$/))) { const d = N(m[1]), p = N(m[2]); if (p) C(p).bigHit = { d, t: simT }; return; }
   if ((m = msg.match(/^(.+) lunges to stop (.+) at the spot$/))) { const d = N(m[1]), p = N(m[2]); if (p) C(p).lunge = { d, t: simT }; return; }
-  if ((m = msg.match(/^(.+) grabs for (.+) to wait for help$/))) { const d = N(m[1]), p = N(m[2]); if (p && d) { C(p).grab = { d, t: simT }; schedule('grab-tackle', { Defender: d, Carrier: p }, { anchor: 'Carrier', align: 'Defender', lead: 0.45, tail: 2.6, ball: 'hand', holder: 'Carrier' }); } return; }
+  if ((m = msg.match(/^(.+) grabs for (.+) to wait for help$/))) { const d = N(m[1]), p = N(m[2]); if (p && d) { C(p).grab = { d, t: simT }; schedule('grab-tackle', { Defender: d, Carrier: p }, { anchor: 'Carrier', align: 'Defender', lead: 0.45, tail: 2.6 }); } return; }
   if ((m = msg.match(/^(.+) joins (.+) to finish the tackle$/))) {
     const h = N(m[1]), d = N(m[2]); const p = [...ctx.entries()].find(([, c]) => c.grab && c.grab.d === d)?.[0];
-    if (h && d && p) schedule(pickOf(['group-leg-wrap', 'group-shoulder-wrap']) + '-' + (dirVariant(p, d) === 'backward' ? 'backward' : 'forward'), { 'Lead defender': d, Carrier: p, 'Assist defender': h }, { anchor: 'Carrier', align: 'Lead defender', lead: 0.5, ball: 'hand', holder: 'Carrier' });
+    if (h && d && p) schedule(pickOf(['group-leg-wrap', 'group-shoulder-wrap']) + '-' + (dirVariant(p, d) === 'backward' ? 'backward' : 'forward'), { 'Lead defender': d, Carrier: p, 'Assist defender': h }, { anchor: 'Carrier', align: 'Lead defender', lead: 0.5 });
     return;
   }
-  if ((m = msg.match(/^(.+) breaks free before help arrives$/))) { const p = N(m[1]), d = p && C(p).grab?.d; if (p && d) schedule(d.ratings[5] >= 70 && Math.random() < 0.5 ? 'failed-strip-tackle' + sideSfx(p, d) : 'failed-grab-escape-' + dirVariant(p, d, true), { Defender: d, Carrier: p }, { anchor: 'Carrier', align: 'Defender', lead: 0.35, tail: 1.6, ball: 'hand', holder: 'Carrier' }); return; }
+  if ((m = msg.match(/^(.+) breaks free before help arrives$/))) { const p = N(m[1]), d = p && C(p).grab?.d; if (p && d) schedule(d.ratings[5] >= 70 && Math.random() < 0.5 ? 'failed-strip-tackle' + sideSfx(p, d) : 'failed-grab-escape-' + dirVariant(p, d, true), { Defender: d, Carrier: p }, { anchor: 'Carrier', align: 'Defender', lead: 0.35, tail: 1.6 }); return; }
   if ((m = msg.match(/^(.+?) stops (.+?)( in the center zone)?( · turnover| · quadrant restart)?$/))) {
     const d = N(m[1]), p = N(m[2]); if (!d || !p) return; const c = C(p);
     let id = pickOf(['tackle', 'tackle', 'grab-to-tackle', 'lunge-tackle']);
     if (recent(c.bigHit, simT, 0.3)) id = 'big-hit'; else if (recent(c.lunge, simT, 0.3)) id = 'lunge-tackle';
     else if (recent(c.grab, simT, 5)) return;                                // the grab motion is already playing
     else if (recent(c.pile, simT, 6)) id = (d.weight || 0) - (p.weight || 0) > 15 ? 'grab-to-big-hit' : d.ratings[10] > p.ratings[2] + 5 ? 'grab-to-lunge' : 'grab-to-tackle';
-    schedule(id, { Defender: d, Carrier: p }, { anchor: 'Carrier', align: 'Defender', lead: 0.45, ball: 'hand', holder: 'Carrier' }); return;
+    schedule(id, { Defender: d, Carrier: p }, { anchor: 'Carrier', align: 'Defender', lead: 0.45 }); return;
   }
   if ((m = msg.match(/^(.+) wraps up (.+) · pile drive$/))) {
     const d = N(m[1]), p = N(m[2]); if (!d || !p) return; C(p).pile = { d, t: simT };
     const v = vel(p), toRing = (25 - p.x) * v.x + (17 - p.y) * v.y;
-    schedule(pickOf(['grab-drive', 'drive']) + (toRing >= 0 ? '-forward' : '-backward'), { Defender: d, Carrier: p }, { anchor: 'Carrier', align: 'Defender', lead: 0.4, ball: 'hand', holder: 'Carrier' }); return;
+    schedule(pickOf(['grab-drive', 'drive']) + (toRing >= 0 ? '-forward' : '-backward'), { Defender: d, Carrier: p }, { anchor: 'Carrier', align: 'Defender', lead: 0.4 }); return;
   }
-  if ((m = msg.match(/^(.+) powers free of the pile$/))) { const p = N(m[1]), d = p && C(p).pile?.d; if (p && d) schedule(pickOf(['failed-grab-escape', 'failed-grab-escape-forward']), { Defender: d, Carrier: p }, { anchor: 'Carrier', align: 'Defender', lead: 0.3, tail: 1.6, ball: 'hand', holder: 'Carrier' }); return; }
-  if ((m = msg.match(/^(.+) loses the ball inside the pile · ball loose$/))) { const p = N(m[1]), d = p && (C(p).pile?.d || nearestOpp(p)); if (p && d) schedule('fumble-backward-side-strip', { Carrier: p, Defender: d }, { anchor: 'Carrier', align: 'Defender', lead: 0.4, tail: 1.6, ball: 'pre', holder: 'Carrier' }); return; }
-  if ((m = msg.match(/^(.+) strips (.+) · ball ripped free$/))) { const d = N(m[1]), p = N(m[2]); if (d && p) schedule(dirVariant(p, d, true) === 'forward' ? 'fumble-forward-high-strip' : 'fumble-backward-side-strip', { Carrier: p, Defender: d }, { anchor: 'Carrier', align: 'Defender', lead: 0.4, tail: 1.6, ball: 'pre', holder: 'Carrier' }); return; }
-  if ((m = msg.match(/^(.+) fumbles on (contact|the hit · ball loose)$/))) { const p = N(m[1]), d = p && (C(p).bigHit?.d || nearestOpp(p)); if (p && d) schedule(dirVariant(p, d) === 'forward' ? 'fumble-forward' : 'fumble-backward', { Carrier: p, Defender: d }, { anchor: 'Carrier', align: 'Defender', lead: 0.4, tail: 1.6, ball: 'pre', holder: 'Carrier' }); return; }
+  if ((m = msg.match(/^(.+) powers free of the pile$/))) { const p = N(m[1]), d = p && C(p).pile?.d; if (p && d) schedule(pickOf(['failed-grab-escape', 'failed-grab-escape-forward']), { Defender: d, Carrier: p }, { anchor: 'Carrier', align: 'Defender', lead: 0.3, tail: 1.6 }); return; }
+  if ((m = msg.match(/^(.+) loses the ball inside the pile · ball loose$/))) { const p = N(m[1]), d = p && (C(p).pile?.d || nearestOpp(p)); if (p && d) schedule('fumble-backward-side-strip', { Carrier: p, Defender: d }, { anchor: 'Carrier', align: 'Defender', lead: 0.4, tail: 1.6 }); return; }
+  if ((m = msg.match(/^(.+) strips (.+) · ball ripped free$/))) { const d = N(m[1]), p = N(m[2]); if (d && p) schedule(dirVariant(p, d, true) === 'forward' ? 'fumble-forward-high-strip' : 'fumble-backward-side-strip', { Carrier: p, Defender: d }, { anchor: 'Carrier', align: 'Defender', lead: 0.4, tail: 1.6 }); return; }
+  if ((m = msg.match(/^(.+) fumbles on (contact|the hit · ball loose)$/))) { const p = N(m[1]), d = p && (C(p).bigHit?.d || nearestOpp(p)); if (p && d) schedule(dirVariant(p, d) === 'forward' ? 'fumble-forward' : 'fumble-backward', { Carrier: p, Defender: d }, { anchor: 'Carrier', align: 'Defender', lead: 0.4, tail: 1.6 }); return; }
   if ((m = msg.match(/^(.+) breaks the tackle$/))) {
     const p = N(m[1]); if (!p) return; const c = C(p), d = (recent(c.bigHit, simT, 0.3) && c.bigHit.d) || (recent(c.lunge, simT, 0.3) && c.lunge.d) || nearestOpp(p, 3); if (!d) return;
     const dv = dirVariant(p, d, true), side = dv === 'left' || dv === 'right', fb = dv === 'backward' ? 'backward' : 'forward', sfx = side ? '' : '-' + fb;
     const id = recent(c.bigHit, simT, 0.3) ? (side ? 'failed-big-hit-evade' : pickOf(['failed-big-hit-contact-' + fb, 'failed-big-hit-evade-' + fb]))
       : recent(c.lunge, simT, 0.3) ? 'failed-lunge-whiff' + sfx : (d.ratings[5] >= 70 && Math.random() < 0.6 ? 'failed-strip-tackle' : 'failed-grab-whiff') + sfx;
-    schedule(id, { Defender: d, Carrier: p }, { anchor: 'Carrier', align: 'Defender', lead: 0.35, tail: 1.6, ball: 'hand', holder: 'Carrier' }); return;
+    schedule(id, { Defender: d, Carrier: p }, { anchor: 'Carrier', align: 'Defender', lead: 0.35, tail: 1.6 }); return;
   }
-  if ((m = msg.match(/^(.+) runs through (.+)$/))) { const p = N(m[1]), d = N(m[2]); if (p && d) schedule('failed-big-hit-contact-forward', { Defender: d, Carrier: p }, { anchor: 'Carrier', align: 'Defender', lead: 0.35, tail: 1.6, ball: 'hand', holder: 'Carrier' }); return; }
-  if ((m = msg.match(/^(.+) stays up through the lunge$/))) { const p = N(m[1]), d = p && (C(p).lunge?.d || nearestOpp(p)); if (p && d) schedule('failed-lunge-whiff' + sideSfx(p, d), { Defender: d, Carrier: p }, { anchor: 'Carrier', align: 'Defender', lead: 0.35, tail: 1.6, ball: 'hand', holder: 'Carrier' }); return; }
-  if ((m = msg.match(/^(.+) slips the grab$/))) { const p = N(m[1]), d = p && (C(p).grab?.d || nearestOpp(p)); if (p && d) schedule('failed-grab-escape-' + dirVariant(p, d, true), { Defender: d, Carrier: p }, { anchor: 'Carrier', align: 'Defender', lead: 0.35, tail: 1.6, ball: 'hand', holder: 'Carrier' }); return; }
-  if ((m = msg.match(/^(.+) jukes past (.+)$/))) { const p = N(m[1]), d = N(m[2]); if (p && d) schedule('failed-big-hit-evade' + sideSfx(p, d), { Defender: d, Carrier: p }, { anchor: 'Carrier', align: 'Defender', lead: 0.35, tail: 1.5, ball: 'hand', holder: 'Carrier' }); return; }
+  if ((m = msg.match(/^(.+) runs through (.+)$/))) { const p = N(m[1]), d = N(m[2]); if (p && d) schedule('failed-big-hit-contact-forward', { Defender: d, Carrier: p }, { anchor: 'Carrier', align: 'Defender', lead: 0.35, tail: 1.6 }); return; }
+  if ((m = msg.match(/^(.+) stays up through the lunge$/))) { const p = N(m[1]), d = p && (C(p).lunge?.d || nearestOpp(p)); if (p && d) schedule('failed-lunge-whiff' + sideSfx(p, d), { Defender: d, Carrier: p }, { anchor: 'Carrier', align: 'Defender', lead: 0.35, tail: 1.6 }); return; }
+  if ((m = msg.match(/^(.+) slips the grab$/))) { const p = N(m[1]), d = p && (C(p).grab?.d || nearestOpp(p)); if (p && d) schedule('failed-grab-escape-' + dirVariant(p, d, true), { Defender: d, Carrier: p }, { anchor: 'Carrier', align: 'Defender', lead: 0.35, tail: 1.6 }); return; }
+  if ((m = msg.match(/^(.+) jukes past (.+)$/))) { const p = N(m[1]), d = N(m[2]); if (p && d) schedule('failed-big-hit-evade' + sideSfx(p, d), { Defender: d, Carrier: p }, { anchor: 'Carrier', align: 'Defender', lead: 0.35, tail: 1.5 }); return; }
   if ((m = msg.match(/^(.+) is pushed out of bounds(?: off the ball)?(?: from the pile)? by (.+?)(?: · turnover)?$/))) { const p = N(m[1]), d = N(m[2]); if (p && d) schedule('drive-backward', { Defender: d, Carrier: p }, { anchor: 'Carrier', align: 'Defender', lead: 0.35, tail: 2.2 }); return; }
   if ((m = msg.match(/^(.+) blocks (.+) out of the lane$/))) { const a = N(m[1]), b = N(m[2]); if (a && b) schedule('block-drive-back', { Blocker: a, Defender: b }, { anchor: 'Blocker', align: 'Defender', lead: 0.4, tail: null, rate: 0.7 }); return; }
   if ((m = msg.match(/^(.+) slips (.+)’s block$/))) { const help = N(m[1]), a = N(m[2]); if (a && help) schedule('block-shed', { Blocker: a, Defender: help }, { anchor: 'Defender', align: 'Blocker', lead: 0.4, tail: null, rate: 0.7 }); return; }
-  if ((m = msg.match(/^(.+?) (?:hands off to|makes a last-step handoff to|slips a hidden handoff to) (.+)$/))) { const p = N(m[1]), r = N(m[2]); if (p && r) { schedule('handoff', { Passer: p, Runner: r }, { anchor: 'Passer', align: 'Runner', lead: 0.55, tail: 1.2, ball: 'all', holder: 'Passer' }); C(r).handoff = simT; } return; }
+  if ((m = msg.match(/^(.+?) (?:hands off to|makes a last-step handoff to|slips a hidden handoff to) (.+)$/))) { const p = N(m[1]), r = N(m[2]); if (p && r) { schedule('handoff', { Passer: p, Runner: r }, { anchor: 'Passer', align: 'Runner', lead: 0.55, tail: 1.2 }); C(r).handoff = simT; } return; }
   if ((m = msg.match(/^(.+) jumps the route but cannot hold the interception$/))) { onDrop(N(m[1])); return; }
   if ((m = msg.match(/^(.+) cannot hold the contested interception · ball live$/))) { onDrop(N(m[1]), true); return; }   // gamble: both hands on it, then it is gone
   if (msg === 'Incomplete · ball skips on') { onMiss(lastPass && lastPass.target); return; }                                   // C1
   if ((m = msg.match(/^(.+) slips off the lead block$/))) { const d = N(m[1]), a = d && nearestOpp(d, 2.6); if (d && a && !stepScheduled.has(d)) schedule('block-shed', { Blocker: a, Defender: d }, { anchor: 'Defender', align: 'Blocker', lead: 0.4, tail: null, rate: 0.85 }); return; }   // C2
-  if ((m = msg.match(/^(.+) holds up (.+) · waiting for help$/))) { const d = N(m[1]), p = N(m[2]); if (p && d) { C(p).grab = { d, t: simT }; schedule('grab-tackle', { Defender: d, Carrier: p }, { anchor: 'Carrier', align: 'Defender', lead: 0.45, tail: 2.6, ball: 'hand', holder: 'Carrier' }); } return; }   // C8
-  if ((m = msg.match(/^(.+?) gives safely to (.+)$/))) { const p = N(m[1]), r = N(m[2]); if (p && r && Math.hypot(p.x - r.x, p.y - r.y) < 3) { schedule('handoff', { Passer: p, Runner: r }, { anchor: 'Passer', align: 'Runner', lead: 0.55, tail: 1.2, ball: 'all', holder: 'Passer' }); C(r).handoff = simT; } return; }   // C8
+  if ((m = msg.match(/^(.+) holds up (.+) · waiting for help$/))) { const d = N(m[1]), p = N(m[2]); if (p && d) { C(p).grab = { d, t: simT }; schedule('grab-tackle', { Defender: d, Carrier: p }, { anchor: 'Carrier', align: 'Defender', lead: 0.45, tail: 2.6 }); } return; }   // C8
+  if ((m = msg.match(/^(.+?) gives safely to (.+)$/))) { const p = N(m[1]), r = N(m[2]); if (p && r && Math.hypot(p.x - r.x, p.y - r.y) < 3) { schedule('handoff', { Passer: p, Runner: r }, { anchor: 'Passer', align: 'Runner', lead: 0.55, tail: 1.2 }); C(r).handoff = simT; } return; }   // C8
   if (msg === 'The ball is still loose under the scramble') { onPile(); return; }                                              // C7
-  if ((m = msg.match(/^(.+?) cannot reach the airborne save · ball out$/))) { const k = N(m[1]), b = ballNow(); refSignal('point', b); if (k && Math.hypot(b.x - k.x, b.y - k.y) < 4) onSave(k, true, false); return; }   // C10
+  if ((m = msg.match(/^(.+?) cannot reach the airborne save · ball out$/))) { const k = N(m[1]), b = ballNow(); refSignal('point', b); if (k && Math.hypot(b.x - k.x, b.y - k.y) < 4) onSave(k, true); return; }   // C10
   if ((m = msg.match(/^Penalty · (.+?) (?:blocks in the back|carries|crosses|stays)/))) { const p = N(m[1]); refSignal('flag', p ? { x: p.x, y: p.y } : ballNow()); return; }   // C4
   if (/^(Loose ball out|Ball out of bounds|No-possession zone · ball out of bounds|Ball hits the referee)/.test(msg) || / · ball out$/.test(msg)) { refSignal('point', ballNow()); }   // C3 (falls through: saves still animate)
   if ((m = msg.match(/^(.+?) (intercepts in the passing lane|wins a contested interception|intercepts the pass)$/))) { onCatch(N(m[1]), 'intercepts', m[2]); return; }
@@ -462,18 +524,18 @@ function onLog(msg) {
   if ((m = msg.match(/^(.+) gets a hand up on the release$/))) { const d = N(m[1]); if (d && !stepScheduled.has(d)) schedule('pass-tip-upward', { Defender: d }, { anchor: 'Defender', toward: lastPass?.from || prevCarrier, lead: 0.4, tail: 0.9 }); return; }
   if ((m = msg.match(/^(.+) reads the long pass and jumps the route$/))) { const d = N(m[1]); if (d) C(d).gamble = { t: simT }; return; }
   if ((m = msg.match(/^(.+?) (?:misses the jump|cannot get there) · caught out of position$/))) { const d = N(m[1]); if (d) schedule('gamble-dive-incomplete', { Defender: d, 'Intended receiver': lastPass?.target || null }, { anchor: 'Defender', toward: ballNow(), lead: 0.55, tail: 1.6 }); return; }
-  if ((m = msg.match(/^(.+?) (reaches|dives) over the line and saves it (?:back in bounds|toward the blue)$/))) { onSave(N(m[1]), m[2] === 'dives', true); return; }
-  if ((m = msg.match(/^(.+?) misses the airborne save · ball out$/))) { onSave(N(m[1]), true, false); return; }
+  if ((m = msg.match(/^(.+?) (reaches|dives) over the line and saves it (?:back in bounds|toward the blue)$/))) { onSave(N(m[1]), m[2] === 'dives'); return; }
+  if ((m = msg.match(/^(.+?) misses the airborne save · ball out$/))) { onSave(N(m[1]), true); return; }
   if ((m = msg.match(/^Substitution · .+? #\S+ (.+?) replaces #\S+ (.+?) \((.+)\)$/))) { onSub(N(m[1]), N(m[2])); return; }
   if ((m = msg.match(/^(.+?) recovers the (.+?)( · won the scramble)?$/))) { onRecover(N(m[1]), !!m[3]); return; }
 }
-const ballNow = () => { const b = sim.ball(); return { x: b.x, y: b.y, z: b.z ?? 0.3 }; };
+const ballNow = () => { const b = sim.ball(); return { x: b.x, y: b.y, z: b.z ?? ballRadius }; };
 // the ball one step before a touch: still in flight (by the time a catch or drop is narrated it is in hand or on the grass)
 const preBall = () => { const s = snaps[Math.max(0, snaps.length - 2)]; return { x: s.bx, y: s.by, z: s.bz }; };
-function catchFacing(q) { if (pendingPasses.length) return pendingPasses[pendingPasses.length - 1].from; return lastPass && lastPass.from ? lastPass.from : prevCarrier || { x: 25, y: 17 }; }
+function catchFacing() { return lastPass?.from || prevCarrier || { x: 25, y: 17 }; }
 function onCatch(q, how, detail) {
   if (!q) return;
-  const b = preBall(), from = catchFacing(q), off = q.carryOffset || { x: 0, y: 0 }, reach = Math.hypot(off.x, off.y), z = b.z;
+  const b = sim.ballContact || preBall(), from = catchFacing(), off = { x: b.x - q.x, y: b.y - q.y }, reach = Math.hypot(off.x, off.y), z = b.z;
   const opp = nearestOpp(q, 2.2), contested = how === 'secures it through contact' || detail === 'wins a contested interception' || !!opp, dir = reachVariant(q, off, from);
   let id, roles;
   if (how === 'intercepts') {
@@ -483,7 +545,7 @@ function onCatch(q, how, detail) {
     else if (z > 2.2 || (contested && z > 1.6)) id = dir === 'backward' ? pickOf(['backward-jumping-interception', 'one-handed-backward-jumping-interception']) : pickOf(['jumping-interception', 'one-handed-jumping-interception']);
     else id = pickOf(['interception', 'one-handed-interception']);
     roles = { Defender: q, 'Intended receiver': target };
-    schedule(id, roles, { anchor: 'Defender', toward: from, towardLocal: null, lead: KEYS[id].tc, tail: 1.3, ball: 'post', meet: b, holder: 'Defender' });
+    schedule(id, roles, { anchor: 'Defender', toward: from, towardLocal: null, lead: KEYS[id].tc, tail: 1.3, meet: b });
     return;
   }
   const bounce = lastPass && (lastPass.type === 'bounce-pass');
@@ -502,7 +564,7 @@ function onCatch(q, how, detail) {
   else if (z < 0.85) id = 'one-handed-catch-low';
   else id = 'one-handed-catch';
   roles = { Receiver: q, Defender: contested ? opp : null };
-  schedule(id, roles, { ...o, lead: Math.min(1.2, o.tc ?? KEYS[id].tc), tail: /dive/.test(id) ? 1.6 : 1.3, ball: 'post', meet: b, holder: 'Receiver' });
+  schedule(id, roles, { ...o, lead: Math.min(1.2, o.tc ?? KEYS[id].tc), tail: /dive/.test(id) ? 1.6 : 1.3, meet: b });
 }
 // the drop clips share their seven reach variants: stand, jump, jump back, and a dive to each side
 function dropSuffix(q, b, from) {
@@ -565,13 +627,13 @@ const REF_POSE = {
 };
 let flagMesh = null;
 // boundary saves: a hand save at the sideline (a leap for a high ball), or a dive over the line
-function onSave(p, diving, saved) {
+function onSave(p, diving) {
   if (!p || stepScheduled.has(p)) return;
   const b = ballNow(), inward = b.y < 0 ? 1 : b.y > 34 ? -1 : p.y < 17 ? 1 : -1, v = vel(p);
   const id = !diving ? (b.z > 1.6 ? 'nba-sideline-save' : 'one-handed-save') : Math.abs(v.x) > Math.abs(v.y) * 1.2 ? 'diving-save-back' : 'diving-save';
   const la = LIB.get(id).sample(KEYS[id].tc).players[0].at;
   // the clip's saver runs out along +x; its field is behind them (-x)
-  schedule(id, { Saver: p }, { anchor: 'Saver', toward: { x: p.x, y: p.y + inward * 5 }, towardLocal: [la[0] - 1, 0, la[2]], lead: 0.6, tail: 1.3, ball: saved ? 'touch' : null });
+  schedule(id, { Saver: p }, { anchor: 'Saver', toward: { x: p.x, y: p.y + inward * 5 }, towardLocal: [la[0] - 1, 0, la[2]], lead: 0.6, tail: 1.3 });
 }
 // a bench swap: the player coming off and the substitute pass each other and slap hands. Both follow their own
 // engine paths (the clip gives the bodies, not the ground track); the athlete's avatar moves between slots with them.
@@ -618,35 +680,19 @@ function detectCuts() {
 }
 function onRecover(q, contested) {
   if (!q) return;
-  const b = ballNow(), pb = preBall(), opp = nearestOpp(q, 2.6), v = vel(q), sp = Math.hypot(v.x, v.y);
-  if (contested && opp) schedule(Math.random() < 0.5 ? 'scramble-dive-left' : 'scramble-dive-right', { 'First diver': q, 'Second diver': opp }, { anchor: 'First diver', toward: b, lead: 0.6, tail: 1.4, ball: 'post', holder: 'First diver' });
-  else if (sp > 3) schedule(pb.z > 0.45 ? 'short-hop-recovery-high' : 'short-hop-recovery-low', { Recoverer: q }, { anchor: 'Recoverer', toward: b, lead: 0.5, tail: 1.0, ball: 'post', holder: 'Recoverer' });
-  else schedule('dive-recovery', { Recoverer: q }, { anchor: 'Recoverer', toward: b, lead: 0.55, tail: 1.4, ball: 'post', holder: 'Recoverer' });
+  const b = sim.ballContact || preBall(), opp = nearestOpp(q, 2.6);
+  if (contested && opp) schedule(Math.random() < 0.5 ? 'scramble-dive-left' : 'scramble-dive-right', { 'First diver': q, 'Second diver': opp }, { anchor: 'First diver', toward: b, lead: 0.6, tail: 1.0, meet: b });
+  else schedule(b.z > 0.45 ? 'short-hop-recovery-high' : 'short-hop-recovery-low', { Recoverer: q }, { anchor: 'Recoverer', toward: b, lead: 0.5, tail: 0.8, meet: b });
 }
-// passes are found from the ball itself: the carrier lets go and the ball flies. The throw is classified a few
-// steps later from its flight (rise, distance, skips), still well before the view reaches the release.
-const pendingPasses = [];
-function detectPass(logs) {
-  const c = sim.ballCarrier();
-  if (prevCarrier && !c && !logs.some((s) => /fumble|strips|loses the ball|wild ball|saves it|airborne save/.test(s))) {
-    const thrower = prevCarrier, b = ballNow();
-    let target = null; for (const s of logs) if (s.includes(thrower.name)) for (const p of sim.players) if (p !== thrower && p.team === thrower.team && s.includes(p.name)) target = p;
-    pendingPasses.push({ thrower, target, t: simT, from: { x: thrower.x, y: thrower.y }, z0: b.z, start: { x: b.x, y: b.y }, peak: b.z, ground: false });
-  }
-  for (let i = pendingPasses.length - 1; i >= 0; i--) {
-    const pp = pendingPasses[i], b = ballNow(); pp.peak = Math.max(pp.peak, b.z); if (b.z < 0.45) pp.ground = true;
-    if (simT - pp.t < 0.32 && sim.ballCarrier() === null) continue;
-    pendingPasses.splice(i, 1);
-    const tgt = pp.target || { x: b.x + (b.x - pp.start.x) * 3, y: b.y + (b.y - pp.start.y) * 3 };
-    const dist = Math.hypot(tgt.x - pp.from.x, tgt.y - pp.from.y);
-    const type = dist <= 4.5 ? 'underhand-pass' : pp.ground ? 'bounce-pass' : pp.peak - pp.z0 > 1.1 ? (dist > 12 ? 'lob' : 'standard-pass') : 'line-drive';
-    lastPass = { from: pp.from, target: pp.target, thrower: pp.thrower, type, dist, t: pp.t };
-    const saveT = simT; simT = pp.t;                    // schedule against the release time
-    const lb = LIB.get(type).sample(KEYS[type].tc).players[1].at;
-    const inst = schedule(type, { Thrower: pp.thrower }, { anchor: 'Thrower', at: pp.from, toward: tgt, towardLocal: lb, lead: KEYS[type].tc, tail: 1.2, ball: 'pre', holder: 'Thrower' });
-    simT = saveT;
-    if (inst) inst.startT = pp.t - (inst.tc - inst.m0);
-  }
+// Read the release directly from the engine, including passes deflected on the release step.
+function detectPass(event) {
+  if (!event) return;
+  const { thrower, target, end, from, hand } = event;
+  const dist = Math.hypot(end.x - from.x, end.y - from.y);
+  const type = { underhand: 'underhand-pass', bounce: 'bounce-pass', shortHop: 'bounce-pass', line: 'line-drive' }[event.type] || (dist > 12 ? 'lob' : 'standard-pass');
+  lastPass = { from, target, thrower, type, dist, t: simT };
+  const lb = LIB.get(type).sample(KEYS[type].tc).players[1].at;
+  schedule(type, { Thrower: thrower }, { anchor: 'Thrower', at: from, toward: end, towardLocal: lb, tail: 0.48, throwHand: hand < 0 ? 'L' : 'R' });
 }
 // blocks that the engine does not narrate: a defender is suddenly held up next to an attacker
 function detectBlocks() {
@@ -661,11 +707,11 @@ function detectBlocks() {
 function onScore(team, pts) {
   refSignal('score', null);
   const hl = sim.highlights[sim.highlights.length - 1], name = hl && hl.player ? hl.player.replace(/^#\S+\s+/, '') : null;
-  const scorer = (name && byName(name)) || prevCarrier; if (!scorer) return;
+  const scorer = (name && byName(name)) || prevCarrier; if (!scorer || stepScheduled.has(scorer)) return;
   const mate = nearestMate(scorer, 3.5), v = vel(scorer);
   const facing = Math.hypot(v.x, v.y) > 0.5 ? yawOf(W(scorer.x + v.x, scorer.y + v.y).x - W(scorer.x, scorer.y).x, W(scorer.x + v.x, scorer.y + v.y).z - W(scorer.x, scorer.y).z) : undefined;
   const pool = ['center-celebration', 'center-shuffle', 'center-flex', 'center-crowd', 'center-hop-point'].concat(mate ? ['center-high-five', 'center-high-five'] : []);
-  schedule(pickOf(pool), { Scorer: scorer, Teammate: mate }, { anchor: 'Scorer', facing, lead: 1.0, ball: 'all', holder: 'Scorer' });
+  schedule(pickOf(pool), { Scorer: scorer, Teammate: mate }, { anchor: 'Scorer', facing, lead: 1.0 });
 }
 
 // ------------------------------------------------------------------ engine stepping
@@ -679,8 +725,9 @@ function engineStep() {
   const logs = stepLogs, t = simT;
   { let moved = 0, far = 0; for (const p of sim.players) { const h = p.__h; if (!h || h.length < 2) continue; const a = h[h.length - 2], b = h[h.length - 1], d = Math.hypot(b.x - a.x, b.y - a.y); if (d > 2.5) { moved++; far = Math.max(far, d); } }
     if (moved >= 4) uiq.push({ t, hold: clamp(far * YD / 5.2 - 1.2, 0, 2.2) }); }   // the engine's own 1.5 s restart pause covers the rest
+  try { detectPass(sim.throwEvent); } catch (e) { console.warn('throw mapping', e); }
   for (const msg of logs) { const n0 = motions.length; try { onLog(msg); } catch (e) { console.warn('motion mapping', msg, e); } if (window.__logTap) window.__logTap(msg, motions.length - n0); uiq.push({ t, log: msg }); }
-  try { detectPass(logs); detectBlocks(); detectCuts(); } catch (e) { console.warn('motion mapping', e); }
+  try { detectBlocks(); detectCuts(); } catch (e) { console.warn('motion mapping', e); }
   const c = counts();
   if (c.score !== lastCounts.score) {
     const team = c.sc[0] !== lastCounts.sc[0] ? 0 : 1, pts = c.sc[team] - lastCounts.sc[team];
@@ -697,7 +744,7 @@ function engineStep() {
 // ------------------------------------------------------------------ match lifecycle
 function newMatch(rebuild = true) {
   for (const a of avatars.values()) players.remove(a.group);
-  avatars.clear(); motions.length = 0; uiq.length = 0; snaps = []; ctx.clear(); pendingPasses.length = 0; blockCool = new Map(); cutCool.clear(); lastCut = -9; refSigs.length = 0; pileCool = -9; if (flagMesh) flagMesh.visible = false;
+  avatars.clear(); motions.length = 0; uiq.length = 0; snaps = []; ctx.clear(); blockCool = new Map(); cutCool.clear(); lastCut = -9; refSigs.length = 0; pileCool = -9; if (flagMesh) flagMesh.visible = false;
   matchSerial++;
   sim = match(report, [], {});
   kits = chooseKits();
@@ -705,6 +752,8 @@ function newMatch(rebuild = true) {
   pals = [palette(kits[0], matchup[0].kit[1] || light(kits[0])), palette(kits[1], matchup[1].kit.find((k) => k !== kits[1]) || light(kits[1]))];
   geoCache.clear();
   simT = 0; viewT = 0; hold = 1.5; prevCarrier = null; lastPass = null; lastCounts = counts();
+  ballView.restart = sim.restartEvents; ballView.owner = sim.ballCarrier(); ballView.hand = ballView.owner.carryHand > 0 ? 'R' : 'L';
+  ballView.resetAge = Infinity; ballView.bridgeAge = Infinity;
   pushHistory();
   if (rebuild) buildStadium();
   st.setScore(0, 0, clockText(snaps[0])); renderBug(snaps[0]);
@@ -845,52 +894,123 @@ const ball = (() => {
   for (const x of [32, 96, 160, 224]) { g.beginPath(); g.moveTo(x, 0); g.lineTo(x, 128); g.stroke(); }
   g.strokeStyle = '#3b2a1e'; g.lineWidth = 4; g.beginPath(); g.moveTo(0, 64); g.lineTo(256, 64); g.stroke();
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
-  const m = new THREE.Mesh(new THREE.SphereGeometry(BALL_R, 24, 16), new THREE.MeshLambertMaterial({ map: t })); m.castShadow = true; scene.add(m); return m;
+  const m = new THREE.Mesh(new THREE.SphereGeometry(BALL_R, 24, 16), new THREE.MeshLambertMaterial({ map: t, transparent: true })); scene.add(m); return m;
 })();
-const ballPos = new THREE.Vector3(), ballPrev = new THREE.Vector3(), _mb = new THREE.Vector3(), _bh = new THREE.Vector3(), _eb = new THREE.Vector3(), _wb = new THREE.Vector3();
+const ballPos = new THREE.Vector3(), fieldBall = new THREE.Vector3(), handBall = new THREE.Vector3(), ballDelta = new THREE.Vector3();
+const interpolatedBall = {};
+const ballView = { owner: null, hand: null, restart: 0, resetAge: Infinity, bridgeAge: Infinity, bridgeDuration: 0, offset: new THREE.Vector3(), resetFrom: new THREE.Vector3() };
+function sampleMatchBall(S, T, out) {
+  W(S.bx, S.by, out).setY(ballHeight(S.bz));
+  const next = snaps[snaps.indexOf(S) + 1];
+  if (!next || S.carrier || S.restart !== next.restart) return out;
+  const dt = T - S.t, f = clamp(dt / (next.t - S.t), 0, 1);
+  if (S.motion && f > 0) {
+    // Evaluate the bounce between engine ticks, so the ball touches the turf even if both ticks are above it.
+    const physicsDt = dt * fieldSecondsPerSecond * ballSpeedMultiplier;
+    if (S.motion.elapsed !== undefined) return ballWorld(flightAt(S.track, S.motion.elapsed + physicsDt), out);
+    Object.assign(interpolatedBall, S.motion);
+    advanceLooseBall(interpolatedBall, physicsDt);
+    return ballWorld(interpolatedBall, out);
+  }
+  if (f > 0 && next.contact) out.lerp(ballWorld(next.contact, handBall), f);
+  return out;
+}
+function updateMatchBall(S, dt, viewDt) {
+  const ca = avatars.get(S.carrier);
+  const throwing = ca?.mo?.inst;
+  const hand = ca ? throwing?.throwHand || S.hand : null;
+  const target = ca ? handWorld(ca, hand, handBall) : fieldBall;
+  if (ballView.restart !== S.restart) {
+    ballView.restart = S.restart;
+    ballView.resetFrom.copy(ballPos);
+    ballView.resetAge = 0;
+    ballView.bridgeAge = Infinity;
+  } else if ((ballView.owner || S.carrier) && (ballView.owner !== S.carrier || ballView.hand !== hand)) {
+    // Preserve contact at a release, catch or hand change. The offset falls away during the follow-through.
+    const source = ca ? target : W(S.bx, S.by, ballDelta).setY(ballHeight(S.bz));
+    ballView.offset.subVectors(ballPos, source);
+    ballView.bridgeDuration = clamp(ballView.offset.length() / 5, 0.12, ca ? 0.38 : 0.24);
+    ballView.bridgeAge = 0;
+  } else {
+    ballView.bridgeAge += viewDt;
+  }
+  ballView.owner = S.carrier; ballView.hand = hand;
+  ballView.resetAge += dt;
+  let opacity = 1;
+  ballDelta.copy(ballPos);
+  if (ballView.resetAge < 0.16) {
+    ballPos.copy(ballView.resetFrom);
+    opacity = 1 - smooth(0, 0.16, ballView.resetAge);
+  } else {
+    ballPos.copy(target);
+    if (ballView.bridgeAge < ballView.bridgeDuration) {
+      ballPos.addScaledVector(ballView.offset, 1 - smooth(0, ballView.bridgeDuration, ballView.bridgeAge));
+    }
+    opacity = smooth(0.16, 0.38, ballView.resetAge);
+  }
+  ballPos.y = Math.max(BALL_R, ballPos.y);
+  ball.visible = opacity > 0.001;
+  ball.material.opacity = opacity;
+  ball.castShadow = opacity > 0.75;
+  ball.position.copy(ballPos);
+  if (!ca && opacity === 1 && viewDt > 0) {
+    if (ballPos.y < BALL_R + 0.025) {
+      ball.rotation.x += (ballPos.z - ballDelta.z) / BALL_R;
+      ball.rotation.z -= (ballPos.x - ballDelta.x) / BALL_R;
+    } else {
+      ball.rotation.x += (S.motion?.omega || 0) * viewDt * fieldSecondsPerSecond * ballSpeedMultiplier;
+    }
+  }
+}
 function processUI(T) {
-  while (uiq.length && uiq[0].t <= T) {
+  let end = T;
+  while (uiq.length && uiq[0].t <= end) {
     const u = uiq.shift();
     if (u.log) pbp.textContent = u.log;
     if (u.score) { st.react('goal', u.score.team ? 'away' : 'home'); st.setScore(u.score.sc[0], u.score.sc[1], clockText(snapAt(u.t))); flash(`+${u.score.pts} ${matchup[u.score.team].abbr}`, kits[u.score.team]); director.event('score'); }
     if (u.cam) { director.event(u.cam); if (u.hit) st.react('hit'); }
     if (u.flash) flash(u.flash);
     if (u.done) setTimeout(() => newMatch(true), 7000);
-    if (u.hold) { hold = Math.max(hold, u.hold); return; }       // stop at a pause; the rest waits until it ends
+    if (u.hold) { hold = Math.max(hold, u.hold); end = u.t; }
   }
+  return end;
 }
 let manual = false;                                          // test hook: frames driven by __api.frames() instead of the clock
 function tick() { const d = Math.min(0.1, clock.getDelta()); if (!manual) frame(d); requestAnimationFrame(tick); }
 function frame(dtReal, draw = true) {
   wallT += dtReal;
   if (sim && MODEL.attr) {
-    const dt = userPaused ? 0 : dtReal * speed;              // match seconds this frame
-    // view clock: holds during pauses, otherwise runs at match speed; the engine stays DELAY ahead
-    if (hold > 0) hold = Math.max(0, hold - dt); else viewT += dt;
-    let n = 0; while (simT < viewT + DELAY && !sim.done && n++ < 200) engineStep();
-    if (viewT > simT) viewT = simT;
-    processUI(viewT);
+    const dt = userPaused ? 0 : dtReal * speed;
+    const held = Math.min(hold, dt);
+    hold -= held;
+    const nextT = viewT + dt - held;
+    let n = 0; while (simT < nextT + DELAY && !sim.done && n++ < 200) engineStep();
+    const oldT = viewT;
+    viewT = Math.max(viewT, processUI(Math.min(nextT, simT)));
+    const viewDt = viewT - oldT;
     const S = snapAt(viewT);
     viewCarrier = S.carrier;
-    // motions: start when the view reaches them, then run on match time (also through pauses)
+    // Sample from the same timeline as possession and flight, including across broadcast holds.
     for (const inst of motions) {
       if (inst.done || inst.serial !== matchSerial) { inst.done = true; continue; }
-      if (!inst.started && viewT >= inst.startT) {
-        inst.started = true; inst.tau = inst.m0 + Math.min(0.3, viewT - inst.startT); (motionStats[inst.id] = (motionStats[inst.id] || 0) + 1);
+      if (viewT < inst.startT) continue;
+      const since = viewT - inst.eventT;
+      inst.tau = inst.tc + since * (since > 0 ? inst.rate : 1);
+      if (!inst.started && inst.tau > inst.m1) { inst.done = true; continue; }
+      if (!inst.started) {
+        inst.started = true; (motionStats[inst.id] = (motionStats[inst.id] || 0) + 1);
         // the avatars are bound at the start: an athlete keeps their motion if they change slots (a substitution)
         inst.avs = inst.map.map((p) => (p && avatars.get(p)) || null);
         inst.avs.forEach((av, r) => { if (!av) return; av.from.copy(av.hasLast ? av.last : av.L); av.mo = { inst, role: r }; });
-      } else if (inst.started) inst.tau += dt * (inst.tau >= inst.tc ? inst.rate : 1);
+      }
       if (inst.started && inst.tau > inst.m1) {
         inst.done = true;
         (inst.avs || []).forEach((av) => { if (av && av.mo && av.mo.inst === inst) { av.exit.copy(av.last); av.exitT = 0; av.mo = null; } });
       }
     }
     for (let i = motions.length - 1; i >= 0; i--) if (motions[i].done) motions.splice(i, 1);
-    // ball (match position at view time)
-    ballPos.copy(W(S.bx, S.by)); ballPos.y = Math.max(BALL_R, S.bz * YD);
-    const b0 = snaps[snaps.indexOf(S) + 1]; if (b0 && !(S.carrier && b0.carrier === S.carrier)) { const f = clamp((viewT - S.t) / STEP, 0, 1), w2 = W(b0.bx, b0.by); ballPos.x = lerp(ballPos.x, w2.x, f); ballPos.z = lerp(ballPos.z, w2.z, f); ballPos.y = lerp(ballPos.y, Math.max(BALL_R, b0.bz * YD), f); }
-    const ballWorldLook = { x: ballPos.x, z: ballPos.z };
+    sampleMatchBall(S, viewT, fieldBall);
+    const ballWorldLook = fieldBall;
     // players
     const everyone = allPeople().concat([sim.referee]);
     for (const p of everyone) {
@@ -916,89 +1036,78 @@ function frame(dtReal, draw = true) {
         else stt.attend = look;                                                                                                              // teammates watch the ball, never backpedal
       }
       // restarts, halftime and forced substitutions move players instantly in the engine: in the view they jog there
-      const jumped = av.ewx !== undefined && Math.hypot(w.x - av.ewx, w.z - av.ewz) > Math.max(2.5, 11 * dt);
+      const jumped = av.ewx !== undefined && Math.hypot(w.x - av.ewx, w.z - av.ewz) > Math.max(2.5, 11 * viewDt);
       av.ewx = w.x; av.ewz = w.z;
-      if (jumped && av.lpx !== undefined) { const x0 = av.mo ? av.lpx : av.last.P.x, z0 = av.mo ? av.lpz : av.last.P.z, d = Math.hypot(w.x - x0, w.z - z0); av.repo = { x0, z0, t: 0, dur: clamp(d / 5.2, 0.5, 3.2), px: x0, pz: z0 }; }
-      if (av.repo && dt > 0) {
+      if (jumped && av.hasLast) { const x0 = av.last.P.x, z0 = av.last.P.z, d = Math.hypot(w.x - x0, w.z - z0); av.repo = { x0, z0, t: 0, dur: clamp(d / 5.2, 0.5, 3.2), px: x0, pz: z0 }; }
+      const poseDt = av.repo ? dt : viewDt;
+      if (av.repo) {
         const R2 = av.repo; R2.t += dt; const f = smooth(0, 1, R2.t / R2.dur);
-        const x = lerp(R2.x0, w.x, f), z = lerp(R2.z0, w.z, f), mvx = x - R2.px, mvz = z - R2.pz, v2 = Math.hypot(mvx, mvz) / dt;
+        const x = lerp(R2.x0, w.x, f), z = lerp(R2.z0, w.z, f), mvx = x - R2.px, mvz = z - R2.pz, v2 = dt > 0 ? Math.hypot(mvx, mvz) / dt : 0;
         R2.px = x; R2.pz = z; stt.x = x; stt.z = z; stt.speed = v2; stt.dir = v2 > 0.3 ? yawOf(mvx, mvz) : null; stt.seat = stt.seat && f > 0.98; stt.down = false; stt.canBack = false; stt.faceYaw = stt.seat ? stt.faceYaw : undefined;
         if (R2.t >= R2.dur) av.repo = null;
       }
       // dir from yards velocity: the world x axis follows field x and z follows field y, so yaw = atan2(vx, vy)
       const sig = isRef ? refSigs.find((r) => viewT >= r.t && viewT < r.t + r.dur) : null;
       if (sig && sig.at && sig.kind === 'point') { const sp2 = W(sig.at.x, sig.at.y); stt.faceYaw = yawOf(sp2.x - w.x, sp2.z - w.z); stt.speed = Math.min(stt.speed, 0.4); }
-      locomotion(av, stt, dt, av.L); av.lpx = av.L.P.x; av.lpz = av.L.P.z;
+      locomotion(av, stt, poseDt, av.L);
       if (sig) { const k = smooth(0, 0.2, viewT - sig.t) * (1 - smooth(sig.dur - 0.3, sig.dur, viewT - sig.t)), P2 = REF_POSE[sig.kind]; for (const j in P2) setJointEuler(av.L, j, P2[j], k);
         if (sig.kind === 'flag' && sig.at && !sig.shown) { sig.shown = true; if (!flagMesh) { flagMesh = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.03, 0.22), new THREE.MeshLambertMaterial({ color: '#f5d21f' })); players.add(flagMesh); }
           flagMesh.position.copy(W(sig.at.x, sig.at.y)).setY(0.04); flagMesh.rotation.y = Math.random() * 3; flagMesh.visible = true; flagMesh.userData.until = viewT + 6; } }
       if (isRef && flagMesh && flagMesh.visible && viewT > flagMesh.userData.until) flagMesh.visible = false;
       while (isRef && refSigs.length && refSigs[0].t + refSigs[0].dur < viewT - 1) refSigs.shift();
       let out = av.L;
-      if (av.mo) {
-        const inst = av.mo.inst, Sm = instSample(inst), pl = Sm.players[av.mo.role], path = inst.paths && inst.paths[av.mo.role];
+      const inst = av.mo?.inst, role = av.mo?.role;
+      if (inst && av.inFor !== inst) { av.inFor = inst; av.inX = av.from.P.x - av.L.P.x; av.inZ = av.from.P.z - av.L.P.z; }
+      if (inst?.throwHand) {
+        evalSample(instSample(inst).players[role], av.M, inst.xf);
+        const enter = smooth(inst.m0, inst.m0 + 0.26, inst.tau);
+        blendPose(av.from, av.L, enter, av.F);
+        av.F.P.x = av.L.P.x + av.inX * (1 - enter);
+        av.F.P.z = av.L.P.z + av.inZ * (1 - enter);
+        const w = enter * (1 - smooth(inst.tc + 0.10, inst.m1, inst.tau));
+        out = blendThrow(av.F, av.M, w, inst.throwHand === 'R', av.F);
+        if (av.hasLast) limitThrowTurn(out, av.last, poseDt);
+      } else if (inst) {
+        const pl = instSample(inst).players[role], path = inst.paths && inst.paths[role];
         let xf = inst.xf;
         if (path) {                                          // body from the clip, ground track from the engine
           const g = path(viewT), wg = W(g.x, g.y), xp = av.pxf || (av.pxf = { q: new THREE.Quaternion(), o: new THREE.Vector3() });
           xp.q.copy(inst.xf.q); xp.o.set(pl.at[0], 0, pl.at[2]).applyQuaternion(xp.q).negate().add(wg); xp.o.y = 0; xf = xp;
         }
         evalSample(pl, av.M, xf);
-        // enter without a jump: start the clip where the player stands and ease onto its track by the key frame
+        // Keep short clip steps close to the player's simulation track while the pose blends.
         if (!path) {
-          const cx = av.M.P.x, cz = av.M.P.z, wc = smooth(inst.m0, Math.max(inst.m0 + 0.3, inst.tc - 0.1), inst.tau) * (av.repo ? smooth(0, 1, av.repo.t / av.repo.dur) : 1);   // still jogging to a restart spot: the clip waits for the jog
-          av.M.P.x = lerp(av.L.P.x, cx, wc); av.M.P.z = lerp(av.L.P.z, cz, wc); av.offNowX = av.M.P.x - cx; av.offNowZ = av.M.P.z - cz;
-        } else { av.offNowX = 0; av.offNowZ = 0; }
-        const wIn = smooth(0, 0.3, inst.tau - inst.m0);   // the way out is the exit blend below
-        if (av.inFor !== inst) { av.inFor = inst; av.inGap = Math.hypot(av.from.P.x - av.M.P.x, av.from.P.z - av.M.P.z); }
-        const wP = smooth(0, clamp(av.inGap / 3.5, 0.3, 1.2), inst.tau - inst.m0);   // a big gap (straight out of another motion) closes at a run, not a jump
-        blendPose(av.from, av.M, wIn, av.F); av.F.P.x = lerp(av.from.P.x, av.M.P.x, wP); av.F.P.z = lerp(av.from.P.z, av.M.P.z, wP); out = av.F;
+          const dx = av.M.P.x - av.L.P.x, dz = av.M.P.z - av.L.P.z;
+          const follow = Math.min(1, 1.15 / (Math.hypot(dx, dz) || 1)) * (av.repo ? smooth(0, 1, av.repo.t / av.repo.dur) : 1);
+          av.M.P.x = av.L.P.x + dx * follow;
+          av.M.P.z = av.L.P.z + dz * follow;
+        }
+        const wIn = smooth(inst.m0, inst.m0 + 0.28, inst.tau);
+        blendPose(av.from, av.M, wIn, av.F);
+        av.F.P.x = lerp(av.L.P.x + av.inX, av.M.P.x, wIn);
+        av.F.P.z = lerp(av.L.P.z + av.inZ, av.M.P.z, wIn);
+        out = av.F;
       } else if (av.exitT < (av.exitDur || 0.8)) {
         // leave a motion without sliding: the pose blends back in 0.45 s, the ground offset eases out over 0.8 s
         if (av.exitT === 0) { av.offX = av.exit.P.x - av.L.P.x; av.offZ = av.exit.P.z - av.L.P.z; av.exitDur = clamp(Math.hypot(av.offX, av.offZ) / 4, 0.8, 1.8); }
-        av.exitT += dt; blendPose(av.exit, av.L, smooth(0, 0.45, av.exitT), av.F);
+        av.exitT += poseDt; blendPose(av.exit, av.L, smooth(0, 0.45, av.exitT), av.F);
         const k = 1 - smooth(0, av.exitDur, av.exitT); av.F.P.x = av.L.P.x + av.offX * k; av.F.P.z = av.L.P.z + av.offZ * k; out = av.F;
       }
       av.last.copy(out); av.hasLast = true;
       applyPose(av, out, ((e.ht || 71) * 0.0254) / MODEL.height);
-    }
-    // the ball: in the carrier's hand, or following a motion's own ball around its key frame (a catch into the
-    // hands, a pass leaving the hand, a celebration), blended in and out of the match ball
-    const ca = S.carrier && avatars.get(S.carrier);
-    if (ca && (!ca.mo || !ca.mo.inst.ball || ca.mo.inst.ball === 'hand')) {
-      ballPos.copy(handWorld(ca, S.hand, _bh));
-      // just out of a catch: carry the ball from where the clip's hands had it into the carrying hand as the pose blends
-      if (!ca.mo && ca.ballRel && ca.exitT < 0.45) ballPos.lerpVectors(_v.copy(ca.group.position).add(ca.ballRel), _bh, smooth(0, 0.45, ca.exitT));
-      else if (!ca.mo) ca.ballRel = null;
-    }
-    let wb = 0; _eb.copy(ballPos);                       // _eb: the match ball (or the carrier's hand) before any motion takes it
-    for (const inst of motions) {
-      if (!inst.started || !inst.ball || inst.ball === 'hand') continue;
-      const hav = inst.holder >= 0 && inst.avs ? inst.avs[inst.holder] : null;
-      if (inst.ball === 'pre' && hav) {
-        // a throw: in the thrower's hand to the release, then the match ball with the hand's offset easing away
-        if (inst.tau < inst.tc) { const Sm0 = instSample(inst); if (Sm0.ball && hav.mo && hav.mo.inst === inst) { _mb.fromArray(Sm0.ball).applyQuaternion(inst.xf.q).add(inst.xf.o); _mb.x += hav.offNowX || 0; _mb.z += hav.offNowZ || 0; } else handWorld(hav, S.hand || 'R', _mb);
-          inst.relB = inst.relB || new THREE.Vector3(); inst.relB.copy(_mb); inst.relOff = null; }
-        else if (inst.tau < inst.tc + 0.3 && inst.relB) { if (!inst.relOff) inst.relOff = inst.relB.clone().sub(_eb); _mb.copy(_eb).addScaledVector(inst.relOff, 1 - smooth(inst.tc, inst.tc + 0.3, inst.tau)); }
-        else continue;
-        const w = smooth(inst.m0, inst.m0 + 0.15, inst.tau); if (w > wb) { wb = w; _wb.copy(_mb); } continue;
+      if (inst && inst.catchRole === role) {
+        const since = viewT - inst.eventT;
+        const w = smooth(-0.15, 0, since) * (1 - smooth(0.04, 0.20, since));
+        if (w > 0) {
+          reachForBall(av, inst.catchHand, since < 0 ? fieldBall : inst.meetW, w);
+          for (const name of ['upperArm', 'forearm']) {
+            const j = JIDX[name + inst.catchHand];
+            av.bones[MODEL.joint[j]].quaternion.toArray(av.last.q, j * 4);
+          }
+        }
       }
-      if (inst.ball === 'post' && hav && inst.tau >= inst.tc - 0.3) {
-        // a catch: the match ball bends onto the clip's catch point over the last 0.3 s, then rides the catcher's hand
-        const Sm = instSample(inst);
-        const caught = S.carrier && avatars.get(S.carrier) === hav;          // the match already has it in their hands
-        if (inst.tau < inst.tc && !caught) { if (!inst.catchOff) { const Sk = inst.def.sample(inst.tc); inst.catchOff = Sk.ball && inst.meetW ? _v.fromArray(Sk.ball).applyQuaternion(inst.xf.q).add(inst.xf.o).sub(inst.meetW).clone() : new THREE.Vector3(); if (inst.catchOff.length() > 2) inst.catchOff.setLength(2); }
-          _mb.copy(_eb).addScaledVector(inst.catchOff, smooth(inst.tc - 0.3, inst.tc, inst.tau)); }
-        else { if (Sm.ball && hav.mo && hav.mo.inst === inst) { _mb.fromArray(Sm.ball).applyQuaternion(inst.xf.q).add(inst.xf.o); _mb.x += hav.offNowX || 0; _mb.z += hav.offNowZ || 0; } else handWorld(hav, S.hand || 'R', _mb);
-          hav.ballRel = (hav.ballRel || new THREE.Vector3()).subVectors(_mb, hav.group.position); hav.ballRelInst = inst; }
-        wb = 1; _wb.copy(_mb); continue;
-      }
-      const b0w = inst.ball === 'post' ? inst.tc - 0.22 : inst.ball === 'touch' ? inst.tc - 0.25 : inst.m0, b1w = inst.ball === 'pre' ? inst.tc + 0.22 : inst.ball === 'touch' ? inst.tc + 0.2 : inst.m1;
-      const fi = inst.ball === 'post' ? 0.22 : 0.12, fo = inst.ball === 'pre' ? 0.22 : 0.12, w = smooth(b0w, b0w + fi, inst.tau) * (1 - smooth(b1w - fo, b1w, inst.tau));
-      if (w > wb) { const Sm = instSample(inst); if (Sm.ball) { wb = w; _wb.fromArray(Sm.ball).applyQuaternion(inst.xf.q).add(inst.xf.o); } }
     }
-    if (wb > 0) ballPos.lerp(_wb, wb);
-    ball.position.copy(ballPos);
-    const mv = _v.subVectors(ballPos, ballPrev); if (!ca && ballPos.y < BALL_R + 0.04) { ball.rotation.x += mv.z / BALL_R; ball.rotation.z -= mv.x / BALL_R; } ballPrev.copy(ballPos);   // rolls on the grass only
+    updateMatchBall(S, dt, viewDt);
     if (!userPaused) camT += dtReal;                       // the director's clock stops with the match
     if (draw) st.update(userPaused ? 0 : dtReal, camera);   // crowd, flags, ribbons and screens freeze on pause
     updateCamera(dtReal, ballPos);

@@ -600,14 +600,32 @@ const RELEASE_TRAFFIC=.08;
 // How far in front of the ring Carrier pressure's stay-home defender sits against run-first offenses.
 const homeGuardDepth=3.2,pressRunCushion=1.6;
 // Field units are yards. Height is measured from the turf to the ball's center.
-const ballRadius=.31,gravity=10.73;
+const ballRadius=.31,gravity=10.73,ballDrag=.17,rollingDrag=.42;
 // A softball-sized rubber ball on turf skips and rebounds, but sheds vertical energy quickly.
-const grass={restitution:.30,grip:.28,roll:4.20};
-const runwayTurf={restitution:.34,grip:.24,roll:3.05};
-const dirt={restitution:.22,grip:.32,roll:4.90};
+const grass={restitution:.37,grip:.28,roll:4.20};
+const runwayTurf={restitution:.42,grip:.24,roll:3.05};
+const dirt={restitution:.28,grip:.32,roll:4.90};
+const surround={restitution:.33,grip:.52,roll:8.0};
 function turfAt(x,y){
+ if(x<0||x>50||y<0||y>34)return surround;
  if(Math.abs(y-17)<=5)return runwayTurf;
  return Math.abs(x-25)<5?dirt:grass;
+}
+const airDistance=t=>-Math.expm1(-ballDrag*t)/ballDrag;
+function airborneAt(b,t){
+ const drag=Math.exp(-ballDrag*t),travel=airDistance(t);
+ return {x:b.x+b.vx*travel,y:b.y+b.vy*travel,z:Math.max(ballRadius,b.z+b.vz*t-.5*gravity*t*t),
+   vx:b.vx*drag,vy:b.vy*drag,vz:b.vz-gravity*t,spin:b.spin+b.omega*t,omega:b.omega};
+}
+function groundImpact(ball){
+ const turf=turfAt(ball.x,ball.y),pace=Math.hypot(ball.vx,ball.vy);
+ const tangent=pace>0?clamp(ball.omega*ballRadius/pace,-1,1):0;
+ const grip=1-turf.grip*(1-tangent*.36);
+ // Fast impacts on soft ground lose proportionally more vertical energy.
+ const impact=Math.max(0,-ball.vz);
+ const rebound=impact*turf.restitution/(1+.07*impact);
+ return {...ball,z:ballRadius,vx:ball.vx*grip,vy:ball.vy*grip,vz:rebound>.46?rebound:0,
+   omega:ball.omega*.55+pace/ballRadius*.45};
 }
 function arcFlight(start,end,duration,f,startHeight,endHeight,arc){
  const dx=end.x-start.x,dy=end.y-start.y;
@@ -617,63 +635,60 @@ function arcFlight(start,end,duration,f,startHeight,endHeight,arc){
    vz:(endHeight-startHeight+4*arc*(1-2*f))/duration};
 }
 function flightAt(flight,t){
+ if(flight.bounce){
+   const {launch,rebound,time}=flight.bounce;
+   t=clamp(t,0,flight.duration);
+   if(t===time)return rebound;
+   if(t<time)return airborneAt(launch,t);
+   return airborneAt(rebound,t-time);
+ }
  const f=clamp(t/flight.duration,0,1);
  const startHeight=flight.startHeight??1.45,endHeight=flight.endHeight??1.4;
- let motion;
- if(flight.bounceF){
-   const bounce=flight.bouncePoint,bounceF=flight.bounceF;
-   if(f<=bounceF){
-     const local=f/bounceF;
-     motion=arcFlight(flight.start,bounce,flight.duration*bounceF,local,startHeight,ballRadius,flight.firstArc);
-   }else{
-     const local=(f-bounceF)/(1-bounceF);
-     motion=arcFlight(bounce,flight.end,flight.duration*(1-bounceF),local,ballRadius,endHeight,flight.secondArc);
-   }
- }else{
-   const arc=flight.arcHeight??Math.min(flight.saver?5.8:2.2,gravity*flight.duration**2/8);
-   motion=arcFlight(flight.start,flight.end,flight.duration,f,startHeight,endHeight,arc);
- }
- motion.spin=t*(flight.saver?21:flight.passType==='line'?24:flight.passType==='lob'?11:16);
+ const arc=flight.arcHeight??Math.min(flight.saver?5.8:2.2,gravity*flight.duration**2/8);
+ const motion=arcFlight(flight.start,flight.end,flight.duration,f,startHeight,endHeight,arc);
+ motion.omega=flight.saver?21:flight.passType==='line'?24:flight.passType==='lob'?11:16;
+ motion.spin=t*motion.omega;
  return motion;
 }
 function advanceLooseBall(ball,dt){
- const airborne=ball.z>ballRadius+1e-8||ball.vz>0;
+ const airborne=ball.z>ballRadius+1e-8||ball.vz!==0;
  const groundTime=airborne?(ball.vz+Math.sqrt(ball.vz**2+2*gravity*Math.max(0,ball.z-ballRadius)))/gravity:0;
  const airTime=Math.min(dt,groundTime);
- if(airTime>0){
-   const airDrag=Math.exp(-airTime*.17);
-   ball.x+=ball.vx*(1-airDrag)/.17;ball.y+=ball.vy*(1-airDrag)/.17;
-   ball.z=Math.max(ballRadius,ball.z+ball.vz*airTime-.5*gravity*airTime**2);
-   ball.vz-=gravity*airTime;
-   ball.vx*=airDrag;ball.vy*=airDrag;
-   ball.spin+=ball.omega*airTime;
- }
+ if(airTime>0)Object.assign(ball,airborneAt(ball,airTime));
  if(airborne&&groundTime<=dt){
-   const turf=turfAt(ball.x,ball.y);
    if(noPossession(ball))ball.dirtContact={x:ball.x,y:ball.y,z:ballRadius};
-   const pace=Math.hypot(ball.vx,ball.vy);
-   const tangent=pace>0?clamp(ball.omega*ballRadius/pace,-1,1):0;
-   const grip=1-turf.grip*(1-tangent*.36);
-   ball.vx*=grip;ball.vy*=grip;
-   ball.omega=ball.omega*.55+pace/ballRadius*.45;
-   ball.z=ballRadius;
-   const rebound=-ball.vz*turf.restitution;
-   ball.vz=rebound>.46?rebound:0;
+   Object.assign(ball,groundImpact(ball));
    if(ball.vz>0&&dt>airTime+1e-8){advanceLooseBall(ball,dt-airTime);return}
  }
  const rollTime=dt-airTime;
  if(rollTime>0){
    const pace=Math.hypot(ball.vx,ball.vy);
    if(pace>0){
-     const resistance=turfAt(ball.x,ball.y).roll;
-     const moving=Math.min(rollTime,pace/resistance);
-     const distance=pace*moving-.5*resistance*moving**2;
+     const base=turfAt(ball.x,ball.y).roll/rollingDrag;
+     const moving=Math.min(rollTime,Math.log1p(pace/base)/rollingDrag);
+     const distance=(pace+base)*(-Math.expm1(-rollingDrag*moving))/rollingDrag-base*moving;
      ball.x+=ball.vx/pace*distance;ball.y+=ball.vy/pace*distance;
-     const remaining=Math.max(0,pace-resistance*moving);
+     const remaining=Math.max(0,(pace+base)*Math.exp(-rollingDrag*moving)-base);
      ball.vx*=remaining/pace;ball.vy*=remaining/pace;
      ball.spin+=distance/ballRadius;ball.omega=remaining/ballRadius;
    }else ball.omega=0;
  }
+}
+function bouncePass(start,end,duration,shortHop){
+ const time=Math.max(shortHop?.26:.20,duration*(shortHop?.96:.9));
+ const z=1.18,vz=(ballRadius-z)/time+.5*gravity*time;
+ const dx=end.x-start.x,dy=end.y-start.y,preTravel=airDistance(time);
+ const launch={...start,z,vx:0,vy:0,vz,spin:0,omega:16};
+ let travel=preTravel*1.22,impact,rebound,hopTime;
+ // Aim for the receiver by accounting for the speed the actual landing surface takes out of the pass.
+ for(let i=0;i<4;i++){
+   launch.vx=dx/travel;launch.vy=dy/travel;
+   impact=airborneAt(launch,time);impact.z=ballRadius;
+   rebound=groundImpact(impact);hopTime=rebound.vz/gravity*(shortHop?.85:1);
+   const grip=Math.hypot(rebound.vx,rebound.vy)/(Math.hypot(launch.vx,launch.vy)||1);
+   travel=preTravel+grip*airDistance(hopTime);
+ }
+ return {duration:time+hopTime,bounce:{launch,impact,rebound,time},end:airborneAt(rebound,hopTime)};
 }
 function reboundVelocity(flight,actor,nx,ny,nz,restitution){
  const length=Math.hypot(nx,ny,nz)||1;
@@ -780,7 +795,8 @@ function player(team,i,name){
  let hx=25+side*(i<4?13:i===4?17:i===5?10:i===6?7:12),hy=i<4?(i<2?7:27)+(team?1.6:-1.6):17+(i%3-1)*2;
  // Conditioning varies within a weight class, with a small average cost for extra weight.
  const stamina=clamp(Math.round(72+24*(rand()+rand()-1)-(weight-200)*.14),40,95);
- return {energy:1,stamina,team,i,name,role,height,weight,ratings,side,hx,hy,x:hx,y:hy,vx:0,vy:0,
+ const handRoll=rand(),dominantHand=handRoll<.90?1:handRoll<.995?-1:0;
+ return {energy:1,stamina,team,i,name,role,height,weight,ratings,dominantHand,side,hx,hy,x:hx,y:hy,vx:0,vy:0,
    scrambleTime:0,scramblePose:null,scrambleAngle:0};
 }
 // Substitutes: four per team, two on each of the team's benches. They sit until substitutions are added.
@@ -1195,7 +1211,7 @@ function match(report,clubPick,options={}){
  };
  // A turnover the defense forced, or one the offense gave away, benefits the club that gains the ball.
  const forced=team=>momentum(team,'forced'),unforced=team=>momentum(team,'unforced');
- let loose=null,stationary=false,origin=center,lastChoice=[-1,-1],readTime=0;
+ let loose=null,deadBall=null,stationary=false,origin=center,lastChoice=[-1,-1],readTime=0;
  s.possession=[0,0];s.runway=[0,0];
  function spaceRoute(p,off){
    let best,score=-Infinity;
@@ -1214,8 +1230,15 @@ function match(report,clubPick,options={}){
    pass=null;carrier=null;s.contact=null;pile=null;stationary=false;
  }
  let pile=null, lane=null, boundaryRestart=null,pendingLane=null,delayedRestart=null;
-// Flag a stoppage now; the view holds playback (wall-clock, speed-independent) and the next step performs the reset.
-function restartAfterPause(team,side,index){stoppage();delayedRestart={team,side,index}}
+ s.restartEvents=0;
+ // Possession is decided at the whistle. Let the ball settle before the restart pause freezes the view.
+ function restartAfterPause(team,side,index,motion){
+   delayedRestart={team,side,index};
+   if(!motion){stoppage();return}
+   const {x,y,z,vx,vy,vz,spin,omega}=motion;
+   deadBall={x,y,z,vx,vy,vz,spin,omega};
+   pass=loose=carrier=null;s.contact=pile=null;s.scramblePursuers=[];
+ }
  function stoppage(){s.stoppageEvents++;s.stoppagePending=true}
  function boundaryContact(p,d){
    const sides=[
@@ -1250,7 +1273,7 @@ function restartAfterPause(team,side,index){stoppage();delayedRestart={team,side
    }
    return true;
  }
- function deadNoPossession(ball,lastTeam,responsible,driven=false){
+ function deadNoPossession(ball,lastTeam,responsible,driven=false,motion=ball){
    const grounded=ball.z===undefined||ball.z<=ballRadius+1e-6;
    if(!grounded||!noPossession(ball))return false;
    if(responsible?.team===lastTeam)responsible.stats.to++;
@@ -1259,7 +1282,7 @@ function restartAfterPause(team,side,index){stoppage();delayedRestart={team,side
    log('No-possession zone · ball out of bounds · '+teams[awarded]+' quadrant reset');
    call(driven?'No Possession Zone':'Ball Out of Bounds',responsible,
      (driven?'is driven into the no-possession zone · ':'· ')+possessionText(awarded));
-   restartAfterPause(awarded,undefined,nearestQuadrant(ball));
+   restartAfterPause(awarded,undefined,nearestQuadrant(ball),driven?null:motion);
    return true;
  }
  function freeLane(team){
@@ -1570,13 +1593,7 @@ function restartAfterPause(team,side,index){stoppage();delayedRestart={team,side
    if(type==='underhand')return {duration:Math.max(.4,dist(start,end)/4.5),arcHeight:clamp(dist(start,end)*.06,.08,.24),endHeight:1.25};
    if(type==='line')return {duration:duration*.72,arcHeight:.52,endHeight:1.32};
    if(type==='overthrow')return {duration:duration*1.06,arcHeight:4.15,endHeight:2.55};
-   if(type==='bounce'||type==='shortHop'){
-     const bounceF=type==='bounce'?.54:.79;
-     return {duration:duration*(type==='bounce'?1.28:1.08),bounceF,
-       bouncePoint:{x:start.x+(end.x-start.x)*bounceF,y:start.y+(end.y-start.y)*bounceF},
-       firstArc:type==='bounce'?.72:.54,secondArc:type==='bounce'?.56:.24,
-       endHeight:type==='bounce'?1.02:.68};
-   }
+   if(type==='bounce'||type==='shortHop')return bouncePass(start,end,duration,type==='shortHop');
    return {duration:duration*1.08/lobSpeedMultiplier,arcHeight:3.9,endHeight:1.42};
  }
  function loosePursuers(active){
@@ -1675,8 +1692,9 @@ function restartAfterPause(team,side,index){stoppage();delayedRestart={team,side
      patient?9+rand()*4:4.4+(1-aggression(p.team))*5+rand()*3)*style.hold;
    retreat=null;nextRead=.65;nextOutletRead=0;swingChecked=Boolean(swing);p.angle=null;p.missedJuke=null;carrier=p;pass=null;age=0;worth=points;s.team=p.team;
    p.carryHeading=Math.hypot(p.vx,p.vy)>.6?Math.atan2(p.vy,p.vx):Math.atan2(center.y-p.y,center.x-p.x);
-   p.carryHand=p.i%3===0?-1:1;
+   p.carryHand=p.dominantHand||(p.side<0?1:-1);
    p.carryOffset=catchSpot?{x:catchSpot.x-p.x,y:catchSpot.y-p.y}:handOffset(p.carryHeading,p.carryHand);
+   if(catchSpot)s.ballContact=catchSpot;
    if(s.overtime){run=true;return}
    const outlets=players.filter(q=>q.team===p.team&&q!==p&&!(q.edgeTime>0)&&!noPossession(q));
    const outletValue=q=>q.role==='Anchor' ? -.85 : 0;
@@ -1737,9 +1755,10 @@ function restartAfterPause(team,side,index){stoppage();delayedRestart={team,side
    log(teams[team]+' sets up · '+plan);
  }
  function restart(team,side,index){
+   s.restartEvents++;
    for(const t of [0,1])if(pendingPlaybook[t]!==null){s.playbooks[t]=playbooks[pendingPlaybook[t]];pendingPlaybook[t]=null}
    s.tackled=null;
-   loose=null;s.contact=s.impact=null;s.scramblePursuers=[];pile=null;lane=null;cool=0;
+   loose=deadBall=null;s.contact=s.impact=null;s.scramblePursuers=[];pile=null;lane=null;cool=0;
    defensiveAssignments.clear();defenseReadAt=0;
    cornerReturn=anchorLeak=relay=blueTrap=swing=null;
    if(subs[0]||subs[1])finishSubsNow();
@@ -1886,7 +1905,7 @@ function restartAfterPause(team,side,index){stoppage();delayedRestart={team,side
    return pass.breakers=set;
  }
  function considerGamble(pass,active,off){
-   if(s.overtime||pass.bounceF||pass.saver||dist(pass.start,pass.end)<10||noPossession(pass.end))return;
+   if(s.overtime||pass.bounce||pass.saver||dist(pass.start,pass.end)<10||noPossession(pass.end))return;
    const f=.9,spot=flightAt(pass,pass.duration*f),time=pass.duration*f/ballSpeedMultiplier;
    // Passers with low IQ and Discipline telegraph their throws: more gambles, and earlier reads.
    const thrower=pass.thrower,tell=clamp(1+((70-thrower.ratings[8])+(70-thrower.ratings[7]))/40,.5,2);
@@ -1941,6 +1960,7 @@ function restartAfterPause(team,side,index){stoppage();delayedRestart={team,side
  }
  function intercept(p,inFlight,contested=false){
    const detail=inFlight?'intercepts in the passing lane':contested?'wins a contested interception':'intercepts the pass';
+   s.ballContact=pass;
    pass.thrower.stats.to++;if(!blue(p))forced(p.team);call('Turnover',p,detail);p.stats.int++;assign(p);cool=.6;
    log(p.name+' '+detail);
    if(blue(p)){points(p,1,'Intercepted a pass in the center zone');log('Center interception · 1 point');scoringRestart={team:p.team,index:nearestQuadrant(p)}}
@@ -2021,7 +2041,7 @@ function restartAfterPause(team,side,index){stoppage();delayedRestart={team,side
  // substitute sprint on from the bench. The carrier usually holds the ball until the substitute is set.
  // Bench players recover energy while they sit.
  s.subEvents=0;s.subCount=[0,0];s.gambles={attempts:0,resolved:0,wins:0};s.smotherTips=0;s.releaseTips=0;
- const personal=['name','jersey','role','height','weight','ratings','base','stamina','energy','stats','starter','enteredAt'];
+ const personal=['name','jersey','role','height','weight','ratings','dominantHand','base','stamina','energy','stats','starter','enteredAt'];
  const benchOf=b=>venue.benches.filter(v=>v.team===b.team)[(b.i-8)>>1];
  const eligible=(field,b)=>(field.role==='Anchor')===(b.role==='Anchor')&&(field.role==='Anchor'||benchOf(b).side===field.side);
  function swapIn(sub){
@@ -2177,10 +2197,20 @@ function restartAfterPause(team,side,index){stoppage();delayedRestart={team,side
    const awarded=1-lastTeam;s.refereeHits++;if(lastTeam===s.team)unforced(awarded);
    log('Ball hits the referee on the dirt · out of bounds · '+teams[awarded]+' quadrant reset');
    call('Ball Out of Bounds',responsible,'· hits the referee · '+possessionText(awarded));
-   restartAfterPause(awarded,undefined,nearestQuadrant(ball));
+   const gap=dist(ball,ref)||1;
+   const ricochet=reboundVelocity(ball,ref,(ball.x-ref.x)/gap,(ball.y-ref.y)/gap,.18,.36);
+   restartAfterPause(awarded,undefined,nearestQuadrant(ball),{...ball,...ricochet});
    return true;
  }
  s.step=dt=>{
+   s.throwEvent=s.ballContact=null;
+   if(deadBall&&!s.stoppagePending){
+     advanceLooseBall(deadBall,dt*fieldSecondsPerSecond*ballSpeedMultiplier);
+     if(deadBall.z===ballRadius&&deadBall.vz===0&&Math.hypot(deadBall.vx,deadBall.vy)<.12){
+       deadBall.vx=deadBall.vy=deadBall.omega=0;stoppage();
+     }
+     return;
+   }
    if(!s.penaltyPending)for(const p of players){
      if(p.role==='Anchor')continue;
      if(p.lapse>0){p.lapse-=dt;continue}
@@ -2574,14 +2604,14 @@ function restartAfterPause(team,side,index){stoppage();delayedRestart={team,side
    advanceLooseBall(loose,dt*ballSpeedMultiplier);
    loose.wait-=dt;
    if(refereeHit(loose,loose.last,loose.responsible))return;
-   if(loose.dirtContact&&deadNoPossession(loose.dirtContact,loose.last,loose.responsible))return;
+   if(loose.dirtContact&&deadNoPossession(loose.dirtContact,loose.last,loose.responsible,false,loose))return;
    if(deadNoPossession(loose,loose.last,loose.responsible))return;
    if(loose.x<0||loose.x>50||loose.y<0||loose.y>34){
      const awarded=1-loose.last;
      if(loose.responsible?.team===off&&awarded!==off){
        loose.responsible.stats.to++;unforced(awarded);call('Turnover',loose.responsible,'· '+possessionText(awarded));
      }
-     log('Loose ball out · last-touch ruling');restartAfterPause(awarded,undefined,nearestQuadrant(loose));return
+     log('Loose ball out · last-touch ruling');restartAfterPause(awarded,undefined,nearestQuadrant(loose),loose);return
    }
    const recovery=loose.wait<=0&&!(loose.z>1.45)&&settleLooseBall(active);
    if(recovery){
@@ -2591,15 +2621,23 @@ function restartAfterPause(team,side,index){stoppage();delayedRestart={team,side
        responsible.stats.to++;if(!blue(spot))forced(q.team);call('Turnover',q,'recovers the fumble');
        if(!blue(spot))highlightTurnover(q,'Recovered an opponent’s fumble to take possession');
      }
-     loose=null;log(q.name+' recovers the '+kind+(contested?' · won the scramble':''));
+     s.ballContact=spot;loose=null;log(q.name+' recovers the '+kind+(contested?' · won the scramble':''));
      if(kind==='drop'||kind==='save'||kind==='deflection'){assign(q,blue(q)?0:2);cool=.6}
      else {if(kind==='fumble'&&q.team!==originTeam&&blue(spot)&&s.overtime){score(q,1)}else if(kind==='fumble'&&q.team!==originTeam&&blue(spot)){points(q,1,'Recovered a fumble in the center zone');log('Center fumble recovery · 1 point');scoringRestart={team:q.team,index:nearestQuadrant(spot)}}else if(kind==='fumble'){restartAfterPause(q.team,undefined,nearestQuadrant(spot))}else {stoppage();restart(q.team,undefined,nearestQuadrant(spot))}}
    }
    return
  }
- if(pass){const priorF=pass.elapsed/pass.duration;pass.elapsed+=dt*ballSpeedMultiplier;const f=Math.min(1,pass.elapsed/pass.duration);Object.assign(pass,flightAt(pass,pass.elapsed));
- if(pass.bounceF&&priorF<pass.bounceF&&f>=pass.bounceF&&
-    deadNoPossession({...pass.bouncePoint,z:ballRadius},(pass.saver||pass.thrower).team,pass.thrower||pass.saver))return;
+ if(pass){const before=pass.elapsed;pass.elapsed+=dt*ballSpeedMultiplier;const f=Math.min(1,pass.elapsed/pass.duration);Object.assign(pass,flightAt(pass,pass.elapsed));
+ const bounce=pass.bounce;
+ if(bounce&&before<bounce.time&&pass.elapsed>=bounce.time){
+   const impact=bounce.impact,source=pass.thrower;
+   if(deadNoPossession(impact,source.team,source,false,pass))return;
+   if(impact.x<0||impact.x>50||impact.y<0||impact.y>34){
+     source.stats.to++;unforced(1-off);
+     log('Ball out of bounds');call('Turnover',source,'throws out of bounds · '+possessionText(1-off));
+     restartAfterPause(1-off,undefined,nearestQuadrant(impact),pass);return;
+   }
+ }
  if(refereeHit(pass,(pass.saver||pass.thrower).team,pass.thrower||pass.saver))return;
  if(pass.wide){
    const saver=pass.rescuer;
@@ -2612,7 +2650,7 @@ function restartAfterPause(team,side,index){stoppage();delayedRestart={team,side
    else log(saver?saver.name+' cannot reach the airborne save · ball out':'Ball out of bounds');
    pass.thrower.stats.to++;unforced(1-off);
    call('Turnover',pass.thrower,'throws out of bounds · '+possessionText(1-off));
-   restartAfterPause(1-off,undefined,nearestQuadrant(pass));
+   restartAfterPause(1-off,undefined,nearestQuadrant(pass),pass);
    return;
  }
  if(resolveGamble(f))return;
@@ -2881,20 +2919,22 @@ function restartAfterPause(team,side,index){stoppage();delayedRestart={team,side
    if(passType!=='line'&&passType!=='overthrow')passType='lob';
  }
  end.x=clamp(end.x,.8,49.2);
- const wide=end.x<0||end.x>50||end.y<0||end.y>34;
  const start={x:p.x,y:p.y};
  const baseDuration=Math.max(.04,dist(p,end)/handPassSpeed(p.ratings[0]));
  const profile=passProfile(passType,start,end,baseDuration);
+   end=profile.end??end;
+   const wide=end.x<0||end.x>50||end.y<0||end.y>34;
  // Use a single interception roll per throw across its flight.
  p.stats.att++;pass={thrower:p,wide,passType,quickSwing:Boolean(swing&&!wide),circulating:circulating&&!wide,
    laneRoll:rand(),start,end,target:wide?null:target,elapsed:0,...profile};
- if(wide&&!s.overtime&&!pass.bounceF){
+   if(wide&&!s.overtime&&!pass.bounce){
    pass.rescuer=findRescuer(pass,active);
    if(pass.rescuer){
      pass.target=pass.rescuer;
      log(pass.rescuer.name+' chases an airborne save');
    }
  }
+   s.throwEvent={thrower:p,target,end,from:start,type:passType,hand:p.dominantHand||p.carryHand};
  Object.assign(pass,flightAt(pass,0));carrier=null;
  // A tall, fast defender in the passer's face can get a hand on it right out of the hand.
  if(smother&&passType!=='underhand'&&passType!=='bounce'&&rand()<SMOTHER_TIP*smother.level){
@@ -2954,8 +2994,9 @@ function restartAfterPause(team,side,index){stoppage();delayedRestart={team,side
  // During a restart pause nobody holds the ball; keep showing where it last was.
  let lastBall={x:center.x,y:center.y,z:ballRadius};
  s.ballCarrier=()=>carrier;
- s.ball=()=>lastBall=(s.scoringSpot?{...s.scoringSpot,z:.82}:carrier?
-   {...ballAt(carrier),z:1.03,spin:Math.atan2(carrier.vy,carrier.vx)}:(pass||loose))||lastBall;
+ s.ballTrack=()=>deadBall||pass||loose;
+ s.ball=()=>lastBall=(deadBall||(s.scoringSpot?{...s.scoringSpot,z:.82}:carrier?
+   {...ballAt(carrier),z:1.03,spin:Math.atan2(carrier.vy,carrier.vx)}:(pass||loose)))||lastBall;
  return s;
 }
 
