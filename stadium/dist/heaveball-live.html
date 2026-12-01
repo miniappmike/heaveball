@@ -260,7 +260,8 @@ function flightAt(flight,t){
  }
  const f=clamp(t/flight.duration,0,1);
  const startHeight=flight.startHeight??1.45,endHeight=flight.endHeight??1.4;
- const arc=flight.arcHeight??Math.min(flight.saver?5.8:2.2,gravity*flight.duration**2/8);
+ // A short flight cannot rise and fall as far as a long lob in the time available.
+ const arc=Math.min(flight.arcHeight??(flight.saver?5.8:2.2),gravity*flight.duration**2/8);
  const motion=arcFlight(flight.start,flight.end,flight.duration,f,startHeight,endHeight,arc);
  motion.omega=flight.saver?21:flight.passType==='line'?24:flight.passType==='lob'?11:16;
  motion.spin=t*motion.omega;
@@ -842,7 +843,7 @@ function match(report,clubPick,options={}){
  }
  function spill(p,kind,x,y){
    cornerReturn=swing=null;
-   loose={x,y,vx:(rand()-.5)*3,vy:(rand()-.5)*3,z:ballRadius,vz:0,spin:0,omega:0,kind,last:p.team,originTeam:p.team,responsible:p.stats?p:pass?.thrower,wait:.18,bobbles:0};
+   loose={x,y,vx:(rand()-.5)*3,vy:(rand()-.5)*3,z:p===carrier?1.03:ballRadius,vz:0,spin:0,omega:0,kind,last:p.team,originTeam:p.team,responsible:p.stats?p:pass?.thrower,wait:.18,bobbles:0};
    pass=null;carrier=null;s.contact=null;pile=null;stationary=false;
  }
  let pile=null, lane=null, boundaryRestart=null,pendingLane=null,delayedRestart=null;
@@ -1284,7 +1285,9 @@ function match(report,clubPick,options={}){
      const push=.55+rand()*.9;
      loose.vx=loose.vx*.16+winner.vx*.12+Math.cos(reachAngle)*push;
      loose.vy=loose.vy*.16+winner.vy*.12+Math.sin(reachAngle)*push;
-     loose.z=ballRadius;loose.vz=.06+rand()*.20;loose.omega+=(rand()-.5)*8;
+     const tap=.06+rand()*.20;
+     loose.vz=loose.z>ballRadius+.04?Math.min(loose.vz,-.65):tap;
+     loose.omega+=(rand()-.5)*8;
      loose.bobbles++;loose.wait=fumble?.3+rand()*.3:.22+rand()*.18;loose.last=winner.team;loose.scramble=true;
      log('The ball is still loose under the scramble');
      return null;

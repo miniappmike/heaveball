@@ -274,4 +274,4 @@ The weights were refitted on 100 new headless full matches after the contested-c
 
 ## Build record
 
-Built 2026-12-01 00:18 UTC from `src/` and `assets/`.
+Built 2026-12-01 00:21 UTC from `src/` and `assets/`.
