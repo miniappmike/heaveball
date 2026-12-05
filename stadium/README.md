@@ -25,4 +25,4 @@ Edit `src/`, `assets/` and `vendor/`, never `dist/` by hand, then rebuild and co
 
 ## Controls
 
-Camera (Director, Broadcast, All-22, Skycam, Runway, Ring cam, Chase, Blimp, Free), speed (1–8×), Pause, New match, Random stadium, time of day, weather and Attendance (Abysmal 10%, Low 30%, Medium 60%, High 80%, Full 100%).
+Camera (Director, Broadcast, All-22, Skycam, Runway, Ring cam, Chase, Blimp, Free), speed (starts at 1×, up to 8×), Pause, New match, Random stadium, time of day, weather and Attendance (Abysmal 10%, Low 30%, Medium 60%, High 80%, Full 100%).
